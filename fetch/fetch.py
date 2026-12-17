@@ -3,6 +3,7 @@
 바람지도 데이터 수집기
 - ECMWF(IFS 0.1°), GFS 0.25° + GFS-Wave, DWD ICON(전 지구) 예보를 받아
   한반도·동해 영역만 잘라 0.1° 격자로 맞춘 뒤 PNG로 인코딩한다.
+- 예보 기간: ECMWF 15일, GFS 16일, ICON 7.5일
 - 결과: site/data/<model>/<run>/{wind,met,wave}_<step>.png + site/data/meta.json
 
 PNG 인코딩 (RGBA, A=255 유효 / A=0 결측)
@@ -14,6 +15,7 @@ PNG 인코딩 (RGBA, A=255 유효 / A=0 결측)
   python fetch/fetch.py                # 전체 모델
   python fetch/fetch.py --models gfs   # 일부 모델만
   MAX_STEPS=5 python fetch/fetch.py    # 테스트용(앞쪽 5개 시간만)
+  STEPS_OVERRIDE=0,3,150,156 python fetch/fetch.py   # 테스트용(지정 시간만)
 """
 import argparse
 import concurrent.futures as cf
@@ -43,10 +45,24 @@ TLAT = LAT1 - np.arange(NY) * RES          # 이미지 위쪽이 북쪽
 TLON = LON0 + np.arange(NX) * RES
 GLAT, GLON = np.meshgrid(TLAT, TLON, indexing="ij")
 
-STEPS = list(range(0, 121, 3))             # 0~120시간, 3시간 간격
-MAX_STEPS = int(os.environ.get("MAX_STEPS", "0")) or None
-if MAX_STEPS:
-    STEPS = STEPS[:MAX_STEPS]
+# 모델별 예보 시간 (각 모델이 공개하는 최대 기간까지)
+#   ECMWF : 0~144h 3시간 간격, 150~360h 6시간 간격 (15일, 00·12UTC 실행)
+#   GFS   : 0~240h 3시간 간격, 246~384h 6시간 간격 (16일)
+#   ICON  : 0~180h 3시간 간격 (7.5일, 00·12UTC 실행)
+MODEL_STEPS = {
+    "ecmwf": list(range(0, 145, 3)) + list(range(150, 361, 6)),
+    "gfs": list(range(0, 241, 3)) + list(range(246, 385, 6)),
+    "icon": list(range(0, 181, 3)),
+}
+# 테스트용: MAX_STEPS=5 → 앞 5개만, STEPS_OVERRIDE=0,3,144,150 → 지정한 시간만
+_MAX = int(os.environ.get("MAX_STEPS", "0")) or None
+_OVR = os.environ.get("STEPS_OVERRIDE", "").strip()
+for _k, _v in MODEL_STEPS.items():
+    if _OVR:
+        _v = [x for x in _v if x in {int(t) for t in _OVR.split(",")}]
+    if _MAX:
+        _v = _v[:_MAX]
+    MODEL_STEPS[_k] = _v
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "site", "data")
@@ -261,7 +277,7 @@ def ec_url(root, t, stream, step, ext):
 
 
 def ec_find_run():
-    last = STEPS[-1]
+    last = MODEL_STEPS["ecmwf"][-1]
     for t in candidate_runs(6, 8, only=(0, 12)):
         for root in ECMWF_ROOTS:
             if exists(ec_url(root, t, "oper", last, ".index")) and \
@@ -308,20 +324,22 @@ def do_ecmwf():
         w = ec_fetch_fields(root, t, "wave", step, EC_WAVE)
         return step, o, w
 
-    prev_tp = None
+    steps = MODEL_STEPS["ecmwf"]
+    prev_tp, prev_step = None, None
     done = []
-    with cf.ThreadPoolExecutor(4) as ex:
-        results = dict((s, (o, w)) for s, o, w in ex.map(one, STEPS))
-    for step in STEPS:
+    with cf.ThreadPoolExecutor(6) as ex:
+        results = dict((s, (o, w)) for s, o, w in ex.map(one, steps))
+    for step in steps:
         o, w = results[step]
         if o is None:
             continue
         tp = o.get("tp")
-        if prev_tp is None or step == 0:
+        if prev_tp is None or step == 0 or tp is None:
             pr = np.zeros((NY, NX), np.float32)
-        else:
-            pr = np.clip((tp - prev_tp) * 1000.0 / 3.0, 0, None)
-        prev_tp = tp
+        else:   # 누적 강수(m) 차이 → 시간당 mm
+            pr = np.clip((tp - prev_tp) * 1000.0 / (step - prev_step), 0, None)
+        if tp is not None:
+            prev_tp, prev_step = tp, step
         f = dict(u=o["10u"], v=o["10v"], gust=o.get("10fg"),
                  t=o["2t"] - 273.15, pr=pr)
         if w:
@@ -353,7 +371,7 @@ def gfs_wave_url(t, step):
 
 
 def gfs_find_run():
-    last = STEPS[-1]
+    last = MODEL_STEPS["gfs"][-1]
     for t in candidate_runs(6, 6):
         d, hh = t.strftime("%Y%m%d"), t.strftime("%H")
         a = f"{NOMADS}/pub/data/nccf/com/gfs/prod/gfs.{d}/{hh}/atmos/gfs.t{hh}z.pgrb2.0p25.f{last:03d}.idx"
@@ -375,7 +393,7 @@ def do_gfs():
     outdir = prepare("gfs", rid)
     log("GFS 실행", rid)
     done = []
-    for step in STEPS:
+    for step in MODEL_STEPS["gfs"]:
         atm = get(gfs_atm_url(t, step))
         time.sleep(0.7)                    # NOMADS 요청 제한 배려
         wav = get(gfs_wave_url(t, step))
@@ -426,7 +444,7 @@ def icon_url(param, t, step):
 
 
 def icon_find_run():
-    last = STEPS[-1]
+    last = MODEL_STEPS["icon"][-1]
     for t in candidate_runs(6, 6):
         if exists(icon_url("TOT_PREC", t, last)) and exists(icon_url("U_10M", t, last)):
             return t
@@ -468,21 +486,22 @@ def do_icon():
             res[p] = None if v is None else grid.apply(v)
         return step, res
 
+    steps = MODEL_STEPS["icon"]
     done = []
-    prev = None
-    with cf.ThreadPoolExecutor(4) as ex:
-        results = dict(ex.map(one, STEPS))
-    for step in STEPS:
+    prev, prev_step = None, None
+    with cf.ThreadPoolExecutor(6) as ex:
+        results = dict(ex.map(one, steps))
+    for step in steps:
         r = results[step]
         if r["U_10M"] is None or r["T_2M"] is None:
             continue
         tp = r["TOT_PREC"]
         if prev is None or step == 0 or tp is None:
             pr = np.zeros((NY, NX), np.float32)
-        else:
-            pr = np.clip((tp - prev) / 3.0, 0, None)
+        else:   # 누적 강수(kg/m² = mm) 차이 → 시간당 mm
+            pr = np.clip((tp - prev) / (step - prev_step), 0, None)
         if tp is not None:
-            prev = tp
+            prev, prev_step = tp, step
         f = dict(u=r["U_10M"], v=r["V_10M"], gust=r["VMAX_10M"],
                  t=r["T_2M"] - 273.15, pr=pr)
         write_step(outdir, step, f)
@@ -509,7 +528,7 @@ def already_have(model, rid):
     m = OLD_META.get(model)
     return bool(m and m.get("run") == rid and
                 os.path.isdir(os.path.join(DATA, model, rid)) and
-                len(m.get("steps", [])) >= len(STEPS) * 0.9)
+                len(m.get("steps", [])) >= len(MODEL_STEPS[model]) * 0.9)
 
 
 def keep_meta(model):
