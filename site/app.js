@@ -31,6 +31,8 @@ const LAYERS = {
 LAYERS.current = { name: "해류", unit: "m/s", src: "ocean", lo: 0, hi: 1.5, flow: "ocean", ocean: true, arrows: "ocean",
   stops: [[0,"#1b2a5c"],[0.1,"#21508f"],[0.2,"#2479b5"],[0.35,"#2aa3b9"],[0.5,"#3cbf8f"],[0.7,"#a6d052"],[0.9,"#f1d54b"],[1.1,"#f49a3d"],[1.3,"#e0503a"],[1.5,"#b0204a"]],
   ticks: [0,0.25,0.5,0.75,1,1.5] };
+LAYERS.tide = { name: "조류", unit: "m/s", src: "tide", lo: 0, hi: 1.5, flow: "ocean", ocean: true, arrows: "ocean", tideLayer: true,
+  stops: LAYERS.current.stops, ticks: [0,0.25,0.5,0.75,1,1.5] };
 LAYERS.sst = { name: "수온", unit: "°C", lo: 0, hi: 30, obs: true, src: "ocean",
   stops: [[0,"#3b2a86"],[4,"#2f4fc0"],[8,"#2f8fd8"],[12,"#2fb5b0"],[15,"#4fbf6a"],[18,"#b5d23e"],[21,"#f1d54b"],[24,"#f4a13d"],[27,"#e0503a"],[30,"#9e1b32"]],
   ticks: [0,5,10,15,20,25,30] };
@@ -64,12 +66,12 @@ Object.assign(LAYERS, {
 LAYERS.wave.need = "wave";
 LAYERS.radar = { name: "레이더", unit: "", tiles: "radar", lo: 0, hi: 1, stops: [[0, "#000000"], [1, "#000000"]], ticks: [] };
 LAYERS.satellite = { name: "위성(적외)", unit: "", tiles: "sat", lo: 0, hi: 1, stops: [[0, "#000000"], [1, "#000000"]], ticks: [] };
-const LAYER_ORDER = ["wind", "gust", "wave", "swell1", "current", "temp", "rain", "sst"];
+const LAYER_ORDER = ["wind", "gust", "wave", "swell1", "current", "tide", "temp", "rain", "sst"];
 const LAYER_GROUPS = [
   ["바람·기압", ["wind", "gust", "pressure"]],
   ["기온·습도", ["temp", "feel", "dew", "rh"]],
   ["비·구름", ["rain", "accum", "clouds", "cape", "radar", "satellite"]],
-  ["파도·바다", ["wave", "swell1", "swell2", "swell3", "wwave", "energy", "current", "sst"]],
+  ["파도·바다", ["wave", "swell1", "swell2", "swell3", "wwave", "energy", "current", "tide", "sst"]],
 ];
 const UNITS = { ms: ["m/s", 1], kt: ["kt", 1.943844], kmh: ["km/h", 3.6] };
 const isWindLayer = id => id === "wind" || id === "gust";
@@ -190,11 +192,12 @@ function decode(kind, img) {
       f.msl[p] = ch(R.msl[0], R.msl[1], i); f.td[p] = ch(R.td[0], R.td[1], i + 1);
       const s = d[i + 2] / 255; f.cape[p] = s * s * R.cape_max;
     }
-  } else if (kind === "ocean") {
+  } else if (kind === "ocean" || kind === "tide") {
     f.cu = new Float32Array(n); f.cv = new Float32Array(n); f.st = new Float32Array(n);
+    const bl = kind === "tide" ? [0, R.cur[1]] : R.sst;     // 조류 파일의 B = 실제 흐름 속력
     for (let p = 0, i = 0; p < n; p++, i += 4) {
       if (d[i + 3] < 128) { f.cu[p] = f.cv[p] = f.st[p] = NaN; continue; }
-      f.cu[p] = ch(R.cur[0], R.cur[1], i); f.cv[p] = ch(R.cur[0], R.cur[1], i + 1); f.st[p] = ch(R.sst[0], R.sst[1], i + 2);
+      f.cu[p] = ch(R.cur[0], R.cur[1], i); f.cv[p] = ch(R.cur[0], R.cur[1], i + 1); f.st[p] = ch(bl[0], bl[1], i + 2);
     }
   } else {
     f.hs = new Float32Array(n); f.d = new Float32Array(n); f.p = new Float32Array(n);
@@ -213,10 +216,13 @@ function fieldURL(model, kind, step) {
 function getField(model, kind, step) {
   const key = `${model}|${kind}|${step}`;
   if (!st.fields[key]) {
-    st.fields[key] = loadImageData(fieldURL(model, kind, step)).then(img => decode(kind, img))
+    const br = bracket(model, step);
+    st.fields[key] = (br
+      ? Promise.all([getField(model, kind, br.a), getField(model, kind, br.b)]).then(([fa, fb]) => blendField(fa, fb, br.w))
+      : loadImageData(fieldURL(model, kind, step)).then(img => decode(kind, img)))
       .catch(e => { delete st.fields[key]; throw e; });
     const keys = Object.keys(st.fields);
-    if (keys.length > 90) delete st.fields[keys[0]];
+    if (keys.length > 160) delete st.fields[keys[0]];
   }
   return st.fields[key];
 }
@@ -280,7 +286,7 @@ function scalarOf(layer, f, cur = st.cur || {}) {
     return (la, lo) => Math.hypot(su(la, lo), sv(la, lo));
   }
   if (layer === "gust") return sampler(f.g, f);
-  if (layer === "current") {
+  if (layer === "current" || layer === "tide") {
     const su = sampler(f.cu, f), sv = sampler(f.cv, f);
     return (la, lo) => Math.hypot(su(la, lo), sv(la, lo));
   }
@@ -440,8 +446,8 @@ function vecAt(kind, lat, lon) {
     if (d !== d || h !== h) return null;
     return { a: (d + 180) * Math.PI / 180, sp: h, len: 8 + Math.min(h, 6) * 3.5, label: h.toFixed(1) };
   }
-  if (kind === "ocean" && st.cur.ocean) {
-    const f = st.cur.ocean, u = sampler(f.cu, f)(lat, lon), v = sampler(f.cv, f)(lat, lon);
+  if (kind === "ocean" && st.cur[LAYERS[st.layer].src]) {
+    const f = st.cur[LAYERS[st.layer].src], u = sampler(f.cu, f)(lat, lon), v = sampler(f.cv, f)(lat, lon);
     if (u !== u) return null;
     const sp = Math.hypot(u, v);
     return { a: Math.atan2(u, v), sp, len: 6 + Math.min(sp, 1.5) * 16, label: sp.toFixed(2) };
@@ -513,8 +519,8 @@ function buildFlow() {
   if (kind === "wind" && st.cur.wind) {
     const f = st.cur.wind, su = sampler(f.u, f), sv = sampler(f.v, f);
     flow = (la, lo) => [su(la, lo), sv(la, lo)];
-  } else if (kind === "ocean" && st.cur.ocean) {
-    const f = st.cur.ocean, su = sampler(f.cu, f), sv = sampler(f.cv, f);
+  } else if (kind === "ocean" && st.cur[LAYERS[st.layer].src]) {
+    const f = st.cur[LAYERS[st.layer].src], su = sampler(f.cu, f), sv = sampler(f.cv, f);
     flow = (la, lo) => [su(la, lo) * 22, sv(la, lo) * 22];   // 해류는 느려서 화면에서 잘 보이게 확대
   } else if (kind === "wave" && st.cur[LAYERS[st.layer].src]) {
     const f = st.cur[LAYERS[st.layer].src], sd = sampler(f.d, f), sp = sampler(f.p, f);
@@ -593,8 +599,57 @@ function dm() {
 }
 function modelTimes(model, all = false) {
   const m = st.meta.models[model]; const t0 = Date.parse(m.runTime);
-  const steps = (all || st.hourly) ? m.steps : m.steps.filter(s => s % 3 === 0);
+  let steps;
+  if (all) steps = m.steps;
+  else if (st.hourly) {                       // 1시간: 원자료가 3·6시간 간격인 구간은 앞뒤 예보로 시간 보간
+    const last = m.steps[m.steps.length - 1]; steps = [];
+    for (let h = m.steps[0]; h <= last; h++) steps.push(h);
+  } else steps = m.steps.filter(s => s % 3 === 0);
   return steps.map(s => ({ step: s, t: t0 + s * 3600e3 }));
+}
+// 원자료에 없는 시각이면 앞뒤 시각과 비율을 돌려줌
+function bracket(model, step) {
+  const ss = st.meta.models[model].steps;
+  if (ss.includes(step)) return null;
+  let a = ss[0], b = ss[ss.length - 1];
+  for (const s of ss) { if (s <= step) a = s; if (s >= step) { b = s; break; } }
+  if (a === b) return null;
+  return { a, b, w: (step - a) / (b - a) };
+}
+const ANGLE_KEYS = new Set(["d", "wd", "dir", "s1d", "s2d", "s3d", "wwd"]);
+function lerpAngle(x, y, w) { const d = ((y - x + 540) % 360) - 180; return (x + d * w + 360) % 360; }
+function blendField(fa, fb, w) {
+  const f = { W: fa.W, H: fa.H, interp: true };
+  for (const k of Object.keys(fa)) {
+    const A = fa[k], B = fb[k];
+    if (!(A instanceof Float32Array) || !(B instanceof Float32Array)) continue;
+    const C = new Float32Array(A.length), ang = ANGLE_KEYS.has(k);
+    for (let i = 0; i < A.length; i++) {
+      const x = A[i], y = B[i];
+      if (x !== x) { C[i] = w > 0.5 ? y : NaN; continue; }
+      if (y !== y) { C[i] = w < 0.5 ? x : NaN; continue; }
+      C[i] = ang ? lerpAngle(x, y, w) : x + (y - x) * w;
+    }
+    f[k] = C;
+  }
+  return f;
+}
+function blendPoint(pa, pb, w) {
+  const o = {};
+  for (const k of new Set([...Object.keys(pa), ...Object.keys(pb)])) {
+    const x = pa[k], y = pb[k];
+    if (!ok(x)) { o[k] = y; continue; }
+    if (!ok(y)) { o[k] = x; continue; }
+    o[k] = ANGLE_KEYS.has(k) ? lerpAngle(x, y, w) : x + (y - x) * w;
+  }
+  if (ok(pa.ws) && ok(pb.ws)) {                // 바람은 u·v로 섞어 방향이 자연스럽게
+    const r = Math.PI / 180;
+    const ua = -pa.ws * Math.sin(pa.wd * r), va = -pa.ws * Math.cos(pa.wd * r);
+    const ub = -pb.ws * Math.sin(pb.wd * r), vb = -pb.ws * Math.cos(pb.wd * r);
+    const u = ua + (ub - ua) * w, v = va + (vb - va) * w;
+    o.ws = Math.hypot(u, v); o.wd = (Math.atan2(-u, -v) / r + 360) % 360;
+  }
+  return o;
 }
 function kst(t) { return new Date(t + 9 * 3600e3); }
 function fmtTime(t, withDay = true) {
@@ -786,7 +841,8 @@ async function loadCurrent() {
   st.time = it.t;
   setTimeLabel();
   const m = st.meta.models[model];
-  let kinds = m.kind === "ocean" ? ["ocean"] : ["wind", "met"].concat(m.wave ? ["wave"] : []);
+  let kinds = m.kind === "ocean" ? ["ocean"].concat(LAYERS[st.layer].src === "tide" && m.tide ? ["tide"] : [])
+    : ["wind", "met"].concat(m.wave ? ["wave"] : []);
   if (m.kind !== "ocean") {
     const src = LAYERS[st.layer].src;
     if (src && !kinds.includes(src)) kinds.push(src);
@@ -825,6 +881,7 @@ function setModel(id) {
 }
 function setLayer(id) {
   if (LAYERS[id].ocean && !st.meta.models.hycom) return;
+  if (LAYERS[id].tideLayer && !st.meta.models.hycom.tide) { msg("조류 자료를 준비 중이에요 (다음 업데이트 뒤 표시)", 3000); return; }
   setTimeout(writeHash, 0);
   const before = dm();
   st.layer = id; store.set("layer", id);
@@ -853,7 +910,8 @@ function setTimeLabel() {
   if (st.layer === "sst") {
     $("timelabel").textContent = sstData ? `실시간 관측 · ${fmtKst(sstData.generated)} 기준` : "실시간 관측 불러오는 중…";
   } else if (st.time != null) {
-    $("timelabel").textContent = fmtTime(st.time);
+    const m = st.meta.models[dm()], step = Math.round((st.time - Date.parse(m.runTime)) / 3600e3);
+    $("timelabel").textContent = fmtTime(st.time) + (bracket(dm(), step) ? " · 보간" : "");
   }
 }
 
@@ -973,6 +1031,11 @@ function pixelAt(img, lat, lon) {
 }
 const rng = (px, c, [lo, hi]) => lo + px[c] / 255 * (hi - lo);
 async function pointValues(model, step, lat, lon, light = false) {
+  const br = bracket(model, step);
+  if (br) {
+    const [pa, pb] = await Promise.all([pointValues(model, br.a, lat, lon, light), pointValues(model, br.b, lat, lon, light)]);
+    return blendPoint(pa, pb, br.w);
+  }
   const m = st.meta.models[model], R = st.meta.ranges, o = {};
   const kinds = ["wind", "met"].concat(m.wave ? ["wave"] : []);
   if (!light) {
@@ -1016,7 +1079,12 @@ async function oceanAt(t, lat, lon) {
   const px = pixelAt(await rawImage("hycom", "ocean", times[i].step), lat, lon);
   if (!px) return null;
   const R = st.meta.ranges, u = rng(px, 0, R.cur), v = rng(px, 1, R.cur);
-  return { sp: Math.hypot(u, v), to: (Math.atan2(u, v) * 180 / Math.PI + 360) % 360, sst: rng(px, 2, R.sst) };
+  const o = { sp: Math.hypot(u, v), to: (Math.atan2(u, v) * 180 / Math.PI + 360) % 360, sst: rng(px, 2, R.sst) };
+  if (st.meta.models.hycom.tide) {
+    const tp = pixelAt(await rawImage("hycom", "tide", times[i].step), lat, lon);
+    if (tp) { const a = rng(tp, 0, R.cur), b = rng(tp, 1, R.cur); o.tsp = Math.hypot(a, b); o.tto = (Math.atan2(a, b) * 180 / Math.PI + 360) % 360; o.total = tp[2] / 255 * R.cur[1]; }
+  }
+  return o;
 }
 
 // ───────── 지점 나침반 (바람·너울 방향) ─────────
@@ -1131,7 +1199,7 @@ function sunTimes(dayUtcMs, lat, lon) {
 }
 const hm = t => { if (!(t === t)) return "-"; const d = kst(t); return `${d.getUTCHours()}:${String(d.getUTCMinutes()).padStart(2, "0")}`; };
 function dms(v, pos, neg) {
-  const a = Math.abs(v), d = Math.floor(a), m = Math.floor((a - d) * 60), s_ = Math.round(((a - d) * 60 - m) * 60);
+  const tot = Math.round(Math.abs(v) * 3600), d = Math.floor(tot / 3600), m = Math.floor(tot % 3600 / 60), s_ = tot % 60;
   return `${v >= 0 ? pos : neg}${d}°${m}'${s_}"`;
 }
 st.dtab = "wave";
@@ -1171,7 +1239,8 @@ async function buildDetail() {
       R_("r-wave", `파도${waveSrc} <small>m</small>`) + R_("r-wavep", "파도 주기 <small>s</small>") +
       R_("r-s1", `너울 1${swellSrc} <small>m</small>`) + R_("r-s1p", "너울 주기 <small>s</small>") +
       R_("r-s2", "너울 2 <small>m</small>") + R_("r-s3", "너울 3 <small>m</small>") + R_("r-ww", "풍랑 <small>m</small>") +
-      R_("r-e", "파도 에너지 <small>kW/m</small>");
+      R_("r-e", "파도 에너지 <small>kW/m</small>") +
+      (st.meta.models.hycom ? R_("r-tide", "조류 <small>m/s</small>") + R_("r-cur", "해류 <small>m/s</small>") : "");
   } else if (tab === "compare") {
     for (const id of MODEL_ORDER) if (st.meta.models[id]) rowsHtml += R_(`r-cw-${id}`, `${MODEL_INFO[id].name} <small>바람</small>`);
     for (const id of MODEL_ORDER) if (st.meta.models[id]) rowsHtml += R_(`r-ct-${id}`, `${MODEL_INFO[id].name} <small>기온</small>`);
@@ -1185,7 +1254,8 @@ async function buildDetail() {
   </table>`;
   const oc = await oceanAt(st.time, lat, lng);
   if (seq !== detailSeq) return;
-  $("docean").innerHTML = oc ? `해류 <b>${fx(oc.sp, 2)} m/s</b> ${arrow((oc.to + 180) % 360)} ${dirName(oc.to)}쪽으로 · 표층 수온 <b>${fx(oc.sst)}°</b>` : "";
+  $("docean").innerHTML = oc ? (ok(oc.tsp) ? `조류 <b>${fx(oc.tsp, 2)} m/s</b> ${arrow((oc.tto + 180) % 360)} ${dirName(oc.tto)}쪽으로 · ` : "") +
+    `해류 <b>${fx(oc.sp, 2)} m/s</b> ${arrow((oc.to + 180) % 360)} ${dirName(oc.to)}쪽으로 · 표층 수온 <b>${fx(oc.sst)}°</b>` : "";
   highlightDetail();
   const tbl = $("dtable").querySelector("table");
   const cell = (rowCls, i) => { const tr = tbl.querySelector(`tr.${rowCls}`); return tr ? tr.children[i + 1] : null; };
@@ -1240,6 +1310,13 @@ async function buildDetail() {
       set("r-ww", i, ok(s_.wwh) ? `${arrow(s_.wwd)}${s_.wwh.toFixed(1)}` : "-", ROWLUT.wave(s_.wwh));
       const e = ok(wv.h) && ok(wv.per) ? 0.49 * wv.h * wv.h * wv.per : NaN;
       set("r-e", i, ok(e) ? (e < 10 ? e.toFixed(1) : Math.round(e)) : "-", ROWLUT.energy(e));
+      if (tab === "wave" && st.meta.models.hycom) {
+        const oc = await oceanAt(c.t, lat, lng);
+        if (seq !== detailSeq) return;
+        const cl = x => colorOf("current", x);
+        set("r-tide", i, oc && ok(oc.tsp) ? `${arrow((oc.tto + 180) % 360)}${oc.tsp.toFixed(1)}` : "-", oc && ok(oc.tsp) ? cl(oc.tsp) : "");
+        set("r-cur", i, oc && ok(oc.sp) ? `${arrow((oc.to + 180) % 360)}${oc.sp.toFixed(1)}` : "-", oc && ok(oc.sp) ? cl(oc.sp) : "");
+      }
       v._feel = feel; v._prSum = prSum; v._h = wv.h;
     }
   };
@@ -1555,7 +1632,7 @@ document.addEventListener("keydown", e => {
   hb.onclick = () => {
     st.hourly = !st.hourly; store.set("hourly", st.hourly ? "1" : "0"); paintHourly();
     buildSlider(); loadCurrent(); buildDetail();
-    if (st.hourly && st.model === "ecmwf") msg("ECMWF 무료 자료는 3시간 간격이라 GFS·ICON에서 1시간 단위로 보여요", 3000);
+    if (st.hourly) msg("1시간 단위 — 원자료가 3·6시간 간격인 구간은 앞뒤 예보로 시간 보간해요", 3000);
   };
   refreshChips(); buildSlider(); drawLegend(); resizeParticles();
   if (st.layer === "sst") showSST(true);
