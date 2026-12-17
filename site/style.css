@@ -23,6 +23,7 @@ html, body { margin: 0; height: 100%; background: #0e1117; color: var(--fg);
   padding: 6px 12px; font-size: 13px; white-space: nowrap; cursor: pointer; font-family: inherit; }
 .chip.on { background: var(--accent); color: #06131c; border-color: var(--accent); font-weight: 700; }
 .chip:disabled { opacity: 0.35; cursor: default; }
+.chip.base { margin-left: auto; flex: none; background: rgba(14,17,23,0.75); }
 
 #runinfo { position: absolute; z-index: 1000; top: calc(48px + env(safe-area-inset-top)); left: 12px; font-size: 11px; color: var(--muted);
   text-shadow: 0 1px 2px #000; pointer-events: none; }

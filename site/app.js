@@ -43,20 +43,49 @@ const store = {
 };
 
 // ───────── 지도 ─────────
-const map = L.map("map", { zoomControl: true, attributionControl: true, minZoom: 5, maxZoom: 11,
-  zoomSnap: 0.5, worldCopyJump: false, preferCanvas: true }).setView([37.0, 129.0], 6);
-const ESRI = "https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/";
-L.tileLayer(ESRI + "World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
-  maxZoom: 16,
-  attribution: 'Tiles &copy; Esri | 예보: ECMWF (CC BY 4.0), NOAA/NCEP, DWD',
-}).addTo(map);
+const map = L.map("map", { zoomControl: true, attributionControl: true, minZoom: 4, maxZoom: 14,
+  zoomSnap: 0.25, zoomDelta: 0.5, wheelPxPerZoomLevel: 120, worldCopyJump: false, preferCanvas: true })
+  .setView([37.0, 129.0], 6);
 map.attributionControl.setPosition("topright");
 map.createPane("field").style.zIndex = 350;
 map.createPane("labels").style.zIndex = 460;
 map.getPane("labels").classList.add("labels");
-L.tileLayer(ESRI + "World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}", {
-  pane: "labels", maxZoom: 16, opacity: 0.9,
-}).addTo(map);
+
+// ───────── 배경 지도 (어둡게 / 일반 / 위성) ─────────
+const ESRI = "https://services.arcgisonline.com/ArcGIS/rest/services/";
+const CREDIT = " | 예보: ECMWF (CC BY 4.0), NOAA/NCEP, DWD";
+const BASEMAPS = {
+  dark: { name: "어둡게", alpha: 0.82, layers: () => [
+    L.tileLayer(ESRI + "Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}", { maxZoom: 16, attribution: "Tiles &copy; Esri" + CREDIT }),
+    L.tileLayer(ESRI + "Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}", { maxZoom: 16, pane: "labels", opacity: 0.9 }),
+  ] },
+  street: { name: "일반", alpha: 0.6, layers: () => [
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' + CREDIT }),
+  ] },
+  satellite: { name: "위성", alpha: 0.55, layers: () => [
+    L.tileLayer(ESRI + "World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19,
+      attribution: "Imagery &copy; Esri, Maxar, Earthstar Geographics" + CREDIT }),
+    L.tileLayer(ESRI + "Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, pane: "labels" }),
+  ] },
+};
+const BASE_ORDER = ["dark", "street", "satellite"];
+let baseLayers = [], baseId = "dark";
+function setBasemap(id) {
+  baseLayers.forEach(l => map.removeLayer(l));
+  baseId = BASEMAPS[id] ? id : "dark";
+  baseLayers = BASEMAPS[baseId].layers();
+  baseLayers.forEach(l => l.addTo(map));
+  try { localStorage.setItem("baram.base", baseId); } catch (e) {}
+  const b = document.getElementById("basemap");
+  if (b) b.textContent = "🗺 " + BASEMAPS[baseId].name;
+  if (typeof drawField === "function" && st.meta) drawField();
+}
+try { baseId = localStorage.getItem("baram.base") || "dark"; } catch (e) {}
+setBasemap(baseId);
+document.getElementById("basemap").onclick = () => {
+  setBasemap(BASE_ORDER[(BASE_ORDER.indexOf(baseId) + 1) % BASE_ORDER.length]);
+};
 // 해안선·국경선 (Natural Earth) — 색 위에 그려서 잘 보이게
 fetch("coast.json").then(r => r.json()).then(lines => {
   const rend = L.canvas({ pane: "labels", padding: 0.5 });
@@ -196,6 +225,7 @@ function drawField() {
   const f = st.cur[LAYERS[st.layer].src];
   if (!f) { fctx.clearRect(0, 0, w, h); return; }
   const val = scalarOf(st.layer, f), lut = lutFor(st.layer), Ly = LAYERS[st.layer];
+  const alpha = BASEMAPS[baseId].alpha;
   const lats = new Float64Array(h), lons = new Float64Array(w);
   for (let y = 0; y < h; y++) lats[y] = map.containerPointToLatLng([0, y * SCALE + SCALE / 2]).lat;
   for (let x = 0; x < w; x++) lons[x] = map.containerPointToLatLng([x * SCALE + SCALE / 2, 0]).lng;
@@ -206,7 +236,7 @@ function drawField() {
       const o = (y * w + x) * 4;
       if (v !== v || (Ly.log && v < 0.05)) { d[o + 3] = 0; continue; }
       const k = Math.max(0, Math.min(511, Math.round((tf(Ly, v) - tlo) / span * 511))) * 4;
-      d[o] = lut[k]; d[o + 1] = lut[k + 1]; d[o + 2] = lut[k + 2]; d[o + 3] = lut[k + 3] * 0.82;
+      d[o] = lut[k]; d[o + 1] = lut[k + 1]; d[o + 2] = lut[k + 2]; d[o + 3] = lut[k + 3] * alpha;
     }
   }
   fctx.putImageData(img, 0, 0);
@@ -280,7 +310,7 @@ function step() {
   ctx.fillRect(0, 0, pc.width, pc.height);
   ctx.globalCompositeOperation = "source-over";
   if (!flow) return;
-  const z = map.getZoom(), k = 0.05 * Math.pow(1.25, z - 6);
+  const z = map.getZoom(), k = 0.05 * Math.pow(1.25, Math.min(z, 10) - 6);
   const isWave = LAYERS[st.layer].flow === "wave";
   ctx.lineWidth = (isWave ? 1.4 : 1.1) * dpr;
   ctx.strokeStyle = isWave ? "rgba(225,245,255,0.75)" : (st.layer === "wind" || st.layer === "gust" ? "rgba(255,255,255,0.78)" : "rgba(255,255,255,0.5)");
@@ -388,12 +418,16 @@ function buildSlider() {
   slider.value = idx; st.time = times[idx].t;
   const dm = $("daymarks"); dm.innerHTML = "";
   const t0 = times[0].t, t1 = times[times.length - 1].t;
+  const days = (t1 - t0) / 86400e3;
+  const every = days > 8 && innerWidth < 600 ? 2 : 1;   // 기간이 길고 화면이 좁으면 하루씩 건너뛰어 표시
+  let nDay = 0;
   for (const x of times) {
     const d = kst(x.t);
-    if (d.getUTCHours() === 0 || (d.getUTCHours() < 3 && x === times[0])) {
+    if (d.getUTCHours() < 6 && (x === times[0] || kst(times[times.indexOf(x) - 1].t).getUTCDate() !== d.getUTCDate())) {
+      if (nDay++ % every) continue;
       const s = document.createElement("span");
       s.style.left = ((x.t - t0) / (t1 - t0) * 100) + "%";
-      s.textContent = `${d.getUTCDate()}일(${DAYS[d.getUTCDay()]})`;
+      s.textContent = every > 1 ? `${d.getUTCDate()}일` : `${d.getUTCDate()}일(${DAYS[d.getUTCDay()]})`;
       dm.appendChild(s);
     }
   }
@@ -541,5 +575,5 @@ window.addEventListener("resize", () => { resizeParticles(); map.invalidateSize(
   startParticles();
 })();
 
-window.__baram = { st, map, stopParticles, startParticles, setLayer, setModel };
+window.__baram = { st, map, stopParticles, startParticles, setLayer, setModel, setBasemap };
 })();
