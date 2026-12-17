@@ -66,7 +66,6 @@ for _k, _v in MODEL_STEPS.items():
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "site", "data")
-KEEP_RUNS = 1                               # 모델별로 보관할 실행 수
 
 RANGES = {
     "uv": (-40.0, 40.0), "gust": (0.0, 50.0), "t": (-40.0, 45.0),
@@ -547,9 +546,9 @@ def finish(model, rid, steps, wave):
     if not steps:
         return OLD_META.get(model)
     mdir = os.path.join(DATA, model)
-    runs = sorted(x for x in os.listdir(mdir) if os.path.isdir(os.path.join(mdir, x)))
-    for old in runs[:-KEEP_RUNS]:
-        shutil.rmtree(os.path.join(mdir, old), ignore_errors=True)
+    for old in os.listdir(mdir):          # 방금 받은 실행만 남기고 나머지 폴더 삭제
+        if old != rid and os.path.isdir(os.path.join(mdir, old)):
+            shutil.rmtree(os.path.join(mdir, old), ignore_errors=True)
     t = dt.datetime.strptime(rid, "%Y%m%d%HZ")
     return {"run": rid, "runTime": t.strftime("%Y-%m-%dT%H:00:00Z"),
             "steps": steps, "wave": wave,
