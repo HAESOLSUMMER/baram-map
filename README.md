@@ -3,8 +3,9 @@
 한반도·동해 영역의 바람(움직이는 입자), 돌풍, 파고·너울, 기온, 강수를 보여 주는 개인용 기상 지도입니다.
 ECMWF·GFS·ICON 모델을 무료 공개 데이터에서 직접 받아 오고, GitHub가 3시간마다 자동으로 새 데이터로 갱신해 줍니다.
 
-- 영역: 북위 31~45°, 동경 121~137° (0.1° 격자)
-- 예보 기간: 0~120시간, 3시간 간격
+- 영역: 북위 31–45°, 동경 121–137° (0.1° 격자)
+- 예보 기간: ECMWF 15일, GFS 16일, ICON 7.5일 (앞부분 3시간 간격, 뒷부분 6시간 간격)
+- 배경 지도: 어둡게 / 일반(OpenStreetMap) / 위성(Esri World Imagery), 오른쪽 위 버튼으로 전환
 - 모델
   - **ECMWF IFS 0.1°**: 바람, 돌풍, 기온, 강수, 파도(유의파고·파향·주기)
   - **GFS 0.25° + GFS-Wave**: 바람, 돌풍, 기온, 강수, 파도
@@ -21,7 +22,7 @@ ECMWF·GFS·ICON 모델을 무료 공개 데이터에서 직접 받아 오고, G
    - `.github` 폴더가 안 보이면 탐색기에서 '숨김 항목 표시'를 켜 주세요.
 3. 저장소 **Settings → Pages → Build and deployment → Source**를 **GitHub Actions**로 바꾸기
 4. **Actions** 탭 → (처음이면 녹색 버튼으로 워크플로 허용) → 왼쪽 **예보 업데이트** → **Run workflow**
-5. 10~20분 뒤 완료되면 주소가 생깁니다:
+5. 15~25분 뒤 완료되면 주소가 생깁니다:
    `https://<내 GitHub 아이디>.github.io/baram-map/`
    휴대폰에서 열고 **홈 화면에 추가**하면 앱처럼 쓸 수 있어요.
 
@@ -31,7 +32,7 @@ ECMWF·GFS·ICON 모델을 무료 공개 데이터에서 직접 받아 오고, G
 
 ```
 pip install -r requirements.txt
-python fetch/fetch.py              # 전체 (수 분, 약 1.5GB 다운로드)
+python fetch/fetch.py              # 전체 (10분 이상, 약 3GB 다운로드)
 MAX_STEPS=5 python fetch/fetch.py  # 테스트용: 앞쪽 5개 시간만
 python -m http.server -d site 8000
 ```
