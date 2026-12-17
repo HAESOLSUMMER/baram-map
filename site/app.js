@@ -40,6 +40,9 @@ Object.assign(LAYERS, {
   pressure: { name: "기압", unit: "hPa", src: "atm", need: "atm", lo: 985, hi: 1040, flow: "wind", isobars: true,
     stops: [[985,"#5b2a86"],[995,"#3b4cc0"],[1003,"#3f8fd8"],[1010,"#4fb6a8"],[1016,"#86c85c"],[1022,"#e3cf52"],[1028,"#f29a3d"],[1034,"#de4b3b"],[1040,"#9e1b32"]],
     ticks: [990,1000,1010,1020,1030,1040] },
+  accum: { name: "누적 강수량", unit: "mm", src: "acc", need: "acc", lo: 0, hi: 150, log: true, flow: "wind",
+    stops: [[0,"rgba(40,50,70,0)"],[1,"rgba(120,170,230,0.5)"],[5,"#4f86d9"],[10,"#2e5fc2"],[20,"#2fae6b"],[40,"#e0d23d"],[70,"#f08c2f"],[100,"#de3b3b"],[150,"#b22ba8"]],
+    ticks: [1,5,10,20,50,100,150] },
   clouds: { name: "구름", unit: "%", src: "met", need: "cloud", lo: 0, hi: 100, flow: "wind",
     stops: [[0,"rgba(30,40,60,0)"],[15,"rgba(120,130,145,0.15)"],[40,"rgba(170,178,190,0.5)"],[70,"rgba(210,214,222,0.75)"],[100,"rgba(245,246,250,0.92)"]],
     ticks: [0,25,50,75,100] },
@@ -65,7 +68,7 @@ const LAYER_ORDER = ["wind", "gust", "wave", "swell1", "current", "temp", "rain"
 const LAYER_GROUPS = [
   ["바람·기압", ["wind", "gust", "pressure"]],
   ["기온·습도", ["temp", "feel", "dew", "rh"]],
-  ["비·구름", ["rain", "clouds", "cape", "radar", "satellite"]],
+  ["비·구름", ["rain", "accum", "clouds", "cape", "radar", "satellite"]],
   ["파도·바다", ["wave", "swell1", "swell2", "swell3", "wwave", "energy", "current", "sst"]],
 ];
 const UNITS = { ms: ["m/s", 1], kt: ["kt", 1.943844], kmh: ["km/h", 3.6] };
@@ -177,6 +180,9 @@ function decode(kind, img) {
     }
     f.cc = new Float32Array(n);
     for (let p = 0, i = 0; p < n; p++, i += 4) f.cc[p] = d[i + 3] < 128 ? NaN : d[i + 2] / 255 * 100;
+  } else if (kind === "acc") {
+    f.acc = new Float32Array(n);
+    for (let p = 0, i = 0; p < n; p++, i += 4) { if (d[i + 3] < 128) { f.acc[p] = NaN; continue; } const s = d[i] / 255; f.acc[p] = s * s * R.acc_max; }
   } else if (kind === "atm") {
     f.msl = new Float32Array(n); f.td = new Float32Array(n); f.cape = new Float32Array(n);
     for (let p = 0, i = 0; p < n; p++, i += 4) {
@@ -247,6 +253,10 @@ function feelsLike(t, ws, rh) {
   return t;
 }
 function scalarOf(layer, f, cur = st.cur || {}) {
+  if (layer === "accum") {
+    const sa = sampler(f.acc, f), base = cur.accBase, sb = base ? sampler(base.acc, base) : null;
+    return (la, lo) => Math.max(0, sa(la, lo) - (sb ? sb(la, lo) : 0));
+  }
   if (layer === "pressure") return sampler(f.msl, f);
   if (layer === "clouds") return sampler(f.cc, f);
   if (layer === "dew") return sampler(f.td, f);
@@ -780,6 +790,12 @@ async function loadCurrent() {
     const res = await Promise.all(kinds.map(k => getField(model, k, it.step)));
     if (seq !== loadSeq) return;
     st.cur = {}; kinds.forEach((k, i) => st.cur[k] = res[i]);
+    if (st.layer === "accum") {           // 누적 강수: '지금'부터 고른 시각까지
+      const all = modelTimes(model, true), bi = nearestIdx(all, Date.now());
+      const b = all[bi].t <= it.t ? all[bi] : all[0];
+      st.cur.accBase = b.step === it.step ? res[kinds.indexOf("acc")] : await getField(model, "acc", b.step).catch(() => null);
+      if (seq !== loadSeq) return;
+    }
     msg(null);
   } catch (e) {
     if (seq === loadSeq) msg("데이터를 불러오지 못했어요", 2500);
