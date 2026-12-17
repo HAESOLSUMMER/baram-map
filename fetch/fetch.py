@@ -3,7 +3,7 @@
 바람지도 데이터 수집기
 - ECMWF(IFS 0.1°), GFS 0.25° + GFS-Wave, DWD ICON(전 지구) 예보를 받아
   한반도·동해 영역만 잘라 0.1° 격자로 맞춘 뒤 PNG로 인코딩한다.
-- 예보 기간: ECMWF 15일, GFS 16일, ICON 7.5일, HYCOM(해류·수온) 약 7일
+- 예보 기간: ECMWF 15일, GFS 16일, ICON 7.5일, HYCOM(해류·조류·수온, 1시간) 약 7.5일
 - 결과: site/data/<model>/<run>/{wind,met,wave}_<step>.png + site/data/meta.json
 
 PNG 인코딩 (RGBA, A=255 유효 / A=0 결측)
@@ -28,6 +28,7 @@ import io
 import json
 import math
 import os
+import warnings
 import shutil
 import sys
 import tempfile
@@ -57,7 +58,7 @@ MODEL_STEPS = {
     "ecmwf": list(range(0, 145, 3)) + list(range(150, 361, 6)),
     "gfs": list(range(0, 121, 1)) + list(range(123, 241, 3)) + list(range(246, 385, 6)),
     "icon": list(range(0, 79, 1)) + list(range(81, 181, 3)),
-    "hycom": list(range(0, 181, 3)),   # 해류·수온 (HYCOM, 약 7일까지 있음)
+    "hycom": list(range(0, 181, 1)),   # 해류·조류·수온 (HYCOM 1시간, 약 7.5일)
 }
 # 테스트용: MAX_STEPS=5 → 앞 5개만, STEPS_OVERRIDE=0,3,144,150 → 지정한 시간만
 _MAX = int(os.environ.get("MAX_STEPS", "0")) or None
@@ -658,6 +659,8 @@ def regrid_axes(arr, lats, lons):
 
 
 def do_hycom():
+    """1시간 간격 표층 해류를 받아 25시간 이동평균(해류)과 나머지(조류)로 나눔.
+    ocean PNG: R,G=해류(조석 제거), B=수온 / tide PNG: R,G=조류, B=실제 흐름 속력(0~2.5)"""
     import netCDF4
     now = dt.datetime.now(dt.timezone.utc).replace(minute=0, second=0, microsecond=0)
     t0 = now.replace(hour=now.hour - now.hour % 12) - dt.timedelta(hours=12)
@@ -665,65 +668,81 @@ def do_hycom():
     if already_have("hycom", rid):
         log("HYCOM: 이미 최신", rid)
         return keep_meta("hycom")
-    log("HYCOM 해류·수온", rid)
+    log("HYCOM 해류·조류·수온", rid)
     outdir = prepare("hycom", rid)
-    steps = MODEL_STEPS["hycom"]
-    done = []
-    # 하루치씩 나눠 받기 (서버 부담·실패 대비). HYCOM 서버가 느릴 때가 있어 전체 10분까지만 시도
+    last = MODEL_STEPS["hycom"][-1]
+    hours = {}                     # 기준시각 대비 시간 → (U, V, T)
     chunk = 24
     deadline = time.time() + 600
-    for c0 in range(steps[0], steps[-1] + 1, chunk):
+
+    def grab(c0):
         if time.time() > deadline or out_of_time():
-            log("HYCOM: 시간 초과로 중단")
-            break
+            return c0, None
         ts = t0 + dt.timedelta(hours=c0)
-        want = [s for s in steps if c0 <= s < c0 + chunk]
-        if not want:
-            continue
         url = (f"{HYCOM}?var=ssu&var=ssv&var=sst&north={LAT1 + 0.2}&south={LAT0 - 0.2}"
                f"&west={LON0 - 0.2}&east={LON1 + 0.2}&horizStride=1"
                f"&time_start={ts.strftime('%Y-%m-%dT%H:00:00Z')}"
-               f"&time_end={(ts + dt.timedelta(hours=chunk - 3)).strftime('%Y-%m-%dT%H:00:00Z')}"
-               f"&timeStride=3&accept=netcdf4")
+               f"&time_end={(ts + dt.timedelta(hours=chunk - 1)).strftime('%Y-%m-%dT%H:00:00Z')}"
+               f"&timeStride=1&accept=netcdf4")
         try:
-            blob = get(url, timeout=120, tries=2, max_time=150)
+            return c0, get(url, timeout=120, tries=2, max_time=240)
         except Exception as e:
             log("HYCOM 구간 실패:", ts, e)
-            continue
-        if not blob or blob[:4] != b"\x89HDF":
-            log("HYCOM 자료 없음:", ts)
-            break                     # 예보 끝
-        ds = netCDF4.Dataset("mem.nc", memory=blob)
-        lats = np.array(ds["lat"][:], dtype=np.float64)
-        lons = np.array(ds["lon"][:], dtype=np.float64)
-        times = netCDF4.num2date(ds["time"][:], ds["time"].units,
-                                 only_use_cftime_datetimes=False, only_use_python_datetimes=True)
-        for i, tt in enumerate(times):
-            tt = tt.replace(tzinfo=dt.timezone.utc)
-            step = int(round((tt - t0).total_seconds() / 3600))
-            if step not in want or step in done:
+            return c0, None
+
+    with cf.ThreadPoolExecutor(3) as ex:      # 하루치씩 3개 동시에
+        for c0, blob in ex.map(grab, range(-12, last + 13, chunk)):
+            if not blob or blob[:4] != b"\x89HDF":
                 continue
-            u = np.ma.filled(ds["ssu"][i].astype(np.float32), np.nan)
-            v = np.ma.filled(ds["ssv"][i].astype(np.float32), np.nan)
-            t = np.ma.filled(ds["sst"][i].astype(np.float32), np.nan)
-            land = ~(np.isfinite(u) & np.isfinite(v))
-            u[land] = np.nan; v[land] = np.nan; t[land] = np.nan
-            U, V, T = regrid_axes(u, lats, lons), regrid_axes(v, lats, lons), regrid_axes(t, lats, lons)
-            ok = np.isfinite(U) & np.isfinite(V)
-            save_png(os.path.join(outdir, f"ocean_{step:03d}.png"),
-                     q8(U, *RANGES["cur"]), q8(V, *RANGES["cur"]), q8(T, *RANGES["sst"]), ok)
-            done.append(step)
-        ds.close()
-        time.sleep(1)
-    done.sort()
+            ds = netCDF4.Dataset(f"mem{c0}.nc", memory=blob)
+            lats = np.array(ds["lat"][:], dtype=np.float64)
+            lons = np.array(ds["lon"][:], dtype=np.float64)
+            times = netCDF4.num2date(ds["time"][:], ds["time"].units,
+                                     only_use_cftime_datetimes=False, only_use_python_datetimes=True)
+            for i, tt in enumerate(times):
+                tt = tt.replace(tzinfo=dt.timezone.utc)
+                h = int(round((tt - t0).total_seconds() / 3600))
+                if h in hours or h < -12 or h > last + 12:
+                    continue
+                u = np.ma.filled(ds["ssu"][i].astype(np.float32), np.nan)
+                v = np.ma.filled(ds["ssv"][i].astype(np.float32), np.nan)
+                t = np.ma.filled(ds["sst"][i].astype(np.float32), np.nan)
+                land = ~(np.isfinite(u) & np.isfinite(v))
+                u[land] = np.nan; v[land] = np.nan; t[land] = np.nan
+                hours[h] = (regrid_axes(u, lats, lons), regrid_axes(v, lats, lons), regrid_axes(t, lats, lons))
+            ds.close()
+    if time.time() > deadline:
+        log("HYCOM: 시간 초과, 받은 만큼만 사용")
+    hs = sorted(hours)
+    log("HYCOM 받은 시간", len(hs), "개")
+    done = []
+    for step in range(0, last + 1):
+        if step not in hours:
+            continue
+        win = [hours[h] for h in range(step - 12, step + 13) if h in hours]
+        if len(win) < 13:              # 조석 한 주기도 안 되면 건너뜀 (예보 끝부분)
+            continue
+        U, V, T = hours[step]
+        with np.errstate(invalid="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            mu = np.nanmean(np.stack([w[0] for w in win]), axis=0)
+            mv = np.nanmean(np.stack([w[1] for w in win]), axis=0)
+        ok = np.isfinite(U) & np.isfinite(V)
+        save_png(os.path.join(outdir, f"ocean_{step:03d}.png"),
+                 q8(mu, *RANGES["cur"]), q8(mv, *RANGES["cur"]), q8(T, *RANGES["sst"]), ok)
+        save_png(os.path.join(outdir, f"tide_{step:03d}.png"),
+                 q8(U - mu, *RANGES["cur"]), q8(V - mv, *RANGES["cur"]),
+                 q8(np.hypot(U, V), 0, RANGES["cur"][1]), ok)
+        done.append(step)
     log("HYCOM 완료", len(done), "개 시간")
-    if len(done) < 8 and OLD_META.get("hycom"):      # 거의 못 받았으면 예전 자료 유지
+    if len(done) < 24 and OLD_META.get("hycom"):     # 거의 못 받았으면 예전 자료 유지
         log("HYCOM: 받은 자료가 적어 예전 자료 유지")
         shutil.rmtree(outdir, ignore_errors=True)
         return OLD_META.get("hycom")
     res = finish("hycom", rid, done, wave=False)
     if res:
         res["kind"] = "ocean"
+        res["tide"] = True
     return res
 
 
