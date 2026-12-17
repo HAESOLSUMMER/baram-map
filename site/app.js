@@ -1163,7 +1163,7 @@ async function buildDetail() {
       R_("r-pr", "비 <small>mm</small>") + R_("r-w", `바람 <small>${wsUnit()}</small><br><small>돌풍</small>`) +
       R_("r-cc", "구름 <small>%</small>") + R_("r-rh", "습도 <small>%</small>") + R_("r-msl", "기압 <small>hPa</small>");
   } else if (tab === "wave") {
-    rowsHtml = R_("r-wx", "날씨") + R_("r-w", `바람 <small>${wsUnit()}</small><br><small>돌풍</small>`) +
+    rowsHtml = R_("r-wx", "날씨") + R_("r-t", "기온 <small>°C</small>") + R_("r-w", `바람 <small>${wsUnit()}</small><br><small>돌풍</small>`) +
       R_("r-wave", `파도${waveSrc} <small>m</small>`) + R_("r-wavep", "파도 주기 <small>s</small>") +
       R_("r-s1", `너울 1${swellSrc} <small>m</small>`) + R_("r-s1p", "너울 주기 <small>s</small>") +
       R_("r-s2", "너울 2 <small>m</small>") + R_("r-s3", "너울 3 <small>m</small>") + R_("r-ww", "풍랑 <small>m</small>") +
