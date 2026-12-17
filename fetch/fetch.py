@@ -103,15 +103,25 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 
-def get(url, headers=None, tries=4, timeout=120):
+def get(url, headers=None, tries=4, timeout=120, max_time=None):
+    """다운로드. 서버가 아주 느리게 보내도 max_time(초)을 넘기면 끊고 다시 시도"""
+    max_time = max_time or timeout * 1.5
     last = None
     for i in range(tries):
+        if out_of_time():
+            break
         try:
-            r = S.get(url, headers=headers or {}, timeout=timeout)
-            if r.status_code == 404:
-                return None
-            r.raise_for_status()
-            return r.content
+            t0 = time.time()
+            with S.get(url, headers=headers or {}, timeout=min(timeout, 60), stream=True) as r:
+                if r.status_code == 404:
+                    return None
+                r.raise_for_status()
+                buf = bytearray()
+                for chunk in r.iter_content(1 << 16):
+                    buf += chunk
+                    if time.time() - t0 > max_time:
+                        raise TimeoutError(f"{max_time:.0f}초 넘게 걸림")
+                return bytes(buf)
         except Exception as e:  # noqa
             last = e
             time.sleep(2 + 3 * i)
@@ -373,8 +383,14 @@ def do_ecmwf():
     def one(step):
         if out_of_time(t_start, "ecmwf"):
             return step, None, None
-        o = ec_fetch_fields(root, t, "oper", step, EC_OPER)
-        w = ec_fetch_fields(root, t, "wave", step, EC_WAVE)
+        try:
+            o = ec_fetch_fields(root, t, "oper", step, EC_OPER)
+        except Exception as e:
+            log("ECMWF", step, "실패:", e); return step, None, None
+        try:
+            w = ec_fetch_fields(root, t, "wave", step, EC_WAVE)
+        except Exception as e:
+            log("ECMWF 파도", step, "실패:", e); w = None
         return step, o, w
 
     steps = MODEL_STEPS["ecmwf"]
@@ -460,9 +476,15 @@ def do_gfs():
     def one(step):
         if out_of_time(t_start, "gfs"):
             return step, None
-        atm = get(gfs_atm_url(t, step))
+        try:
+            atm = get(gfs_atm_url(t, step))
+        except Exception as e:
+            log("GFS", step, "실패:", e); return step, None
         time.sleep(0.6)                    # NOMADS 요청 제한(분당 120회) 배려: 2개 동시 × 0.6초 쉬기
-        wav = get(gfs_wave_url(t, step))
+        try:
+            wav = get(gfs_wave_url(t, step))
+        except Exception as e:
+            log("GFS 파도", step, "실패:", e); wav = None
         time.sleep(0.6)
         if atm is None:
             return step, None
@@ -553,7 +575,7 @@ def icon_find_run():
 
 
 def icon_single(param, t, step):
-    b = get(icon_url(param, t, step), timeout=60, tries=3)
+    b = get(icon_url(param, t, step), timeout=60, tries=3, max_time=60)
     if b is None:
         return None
     for _, v in grib_messages(b):
@@ -587,7 +609,10 @@ def do_icon():
         if out_of_time(t_start, "icon"):
             return step, {p: None for p in params}
         for p in params:
-            v = icon_single(p, t, step)
+            try:
+                v = icon_single(p, t, step)
+            except Exception as e:
+                log("ICON", p, step, "실패:", e); v = None
             res[p] = None if v is None else grid.apply(v)
         return step, res
 
@@ -661,7 +686,7 @@ def do_hycom():
                f"&time_end={(ts + dt.timedelta(hours=chunk - 3)).strftime('%Y-%m-%dT%H:00:00Z')}"
                f"&timeStride=3&accept=netcdf4")
         try:
-            blob = get(url, timeout=120, tries=2)
+            blob = get(url, timeout=120, tries=2, max_time=150)
         except Exception as e:
             log("HYCOM 구간 실패:", ts, e)
             continue
