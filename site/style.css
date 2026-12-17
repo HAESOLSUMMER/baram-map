@@ -199,3 +199,19 @@ body.detail-open .leaflet-control-zoom { display: none; }
 @media (max-width: 799px) {
   #search { left: 10px; right: 10px; width: auto; }
 }
+
+/* 거리 재기 */
+#measurebar { position: absolute; z-index: 1003; left: 50%; transform: translateX(-50%); top: calc(52px + env(safe-area-inset-top));
+  background: rgba(14,17,23,0.95); border: 1px solid #ffd54a; color: var(--fg); border-radius: 10px; padding: 7px 10px; font-size: 13px; white-space: nowrap; }
+#measurebar[hidden] { display: none; }
+#measurebar button { margin-left: 8px; border: none; background: rgba(255,255,255,0.1); color: var(--fg); border-radius: 6px; padding: 3px 8px; cursor: pointer; font-family: inherit; }
+.m-lab span { position: absolute; transform: translate(-50%, -130%); background: rgba(14,17,23,0.85); color: #ffd54a; font-size: 11px; padding: 2px 6px;
+  border-radius: 5px; white-space: nowrap; }
+.measuring { cursor: crosshair !important; }
+
+@media (max-width: 480px) {
+  .brand { display: none; }
+  .bm-name { display: none; }
+  #top { gap: 6px; }
+  .chip { padding: 6px 10px; }
+}

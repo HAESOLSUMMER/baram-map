@@ -125,7 +125,7 @@ function setBasemap(id) {
   baseLayers.forEach(l => l.addTo(map));
   try { localStorage.setItem("baram.base", baseId); } catch (e) {}
   const b = document.getElementById("basemap");
-  if (b) b.textContent = "🗺 " + BASEMAPS[baseId].name;
+  if (b) b.innerHTML = `🗺<span class="bm-name"> ${BASEMAPS[baseId].name}</span>`;
   if (typeof drawField === "function" && st.meta) drawField();
 }
 try { baseId = localStorage.getItem("baram.base") || "dark"; } catch (e) {}
@@ -645,6 +645,8 @@ function buildChips() {
     html += `<div class="lm-group">${g}</div><div class="lm-items">` +
       ids.map(id => `<button class="lm-item" data-layer="${id}">${LAYERS[id].name}</button>`).join("") + `</div>`;
   }
+  html += `<div class="lm-group">도구</div><div class="lm-items">
+    <button class="lm-item" id="measurebtn">📏 거리 재기</button></div>`;
   html += `<div class="lm-group">표시</div><div class="lm-items">
     <button class="lm-item tog" data-tog="particles">입자 애니메이션</button>
     <button class="lm-item tog" data-tog="isobars">등압선</button></div>
@@ -652,6 +654,7 @@ function buildChips() {
     Object.entries(UNITS).map(([k, [n]]) => `<button class="lm-item" data-unit="${k}">${n}</button>`).join("") + `</div>`;
   menu.innerHTML = html;
   menu.querySelector(".lm-x").onclick = () => { menu.hidden = true; };
+  menu.querySelector("#measurebtn").onclick = () => { menu.hidden = true; startMeasure(); };
   menu.querySelectorAll("[data-layer]").forEach(b => b.onclick = () => { setLayer(b.dataset.layer); if (innerWidth < 800) menu.hidden = true; });
   menu.querySelectorAll("[data-tog]").forEach(b => b.onclick = () => {
     const k = b.dataset.tog; st[k] = !st[k]; store.set(k, st[k] ? "1" : "0"); paintMenu();
@@ -812,11 +815,13 @@ async function loadCurrent() {
 
 function setModel(id) {
   if (!st.meta.models[id]) return;
+  setTimeout(writeHash, 0);
   st.model = id; store.set("model", id);
   refreshChips(); buildSlider(); drawLegend(); loadCurrent(); updatePopup(); buildDetail();
 }
 function setLayer(id) {
   if (LAYERS[id].ocean && !st.meta.models.hycom) return;
+  setTimeout(writeHash, 0);
   const before = dm();
   st.layer = id; store.set("layer", id);
   if (id === "sst" && st.playing) $("play").click();
@@ -914,7 +919,7 @@ function sstZoomClass() {
 }
 map.on("zoomend", sstZoomClass);
 
-slider.addEventListener("input", () => { loadCurrent(); updatePopup(); });
+slider.addEventListener("input", () => { loadCurrent(); updatePopup(); writeHash(); });
 
 $("play").onclick = async () => {
   st.playing = !st.playing;
@@ -1082,7 +1087,7 @@ function wxIcon(v, t) {
 }
 let detailSeq = 0, detailCols = [];
 function openDetail(ll) {
-  popLL = ll;
+  popLL = ll; setTimeout(writeHash, 0);
   document.body.classList.add("detail-open");
   $("detail").hidden = false;
   if (compass) { map.removeLayer(compass); compass = null; }
@@ -1096,7 +1101,7 @@ function openDetail(ll) {
   });
 }
 function closeDetail() {
-  popLL = null; detailSeq++;
+  popLL = null; detailSeq++; setTimeout(writeHash, 0);
   document.body.classList.remove("detail-open");
   $("detail").hidden = true;
   if (compass) { map.removeLayer(compass); compass = null; }
@@ -1336,7 +1341,10 @@ $("dtable").addEventListener("click", e => {
   slider.value = j; loadCurrent(); updatePopup();
 });
 
-map.on("click", e => openDetail(e.latlng));
+map.on("click", e => {
+  if (measuring) { mPts.push(e.latlng); drawMeasure(); return; }
+  openDetail(e.latlng);
+});
 
 // ───────── 장소 검색 · 내 위치 · 즐겨찾기 ─────────
 const favs = (() => { try { return JSON.parse(localStorage.getItem("baram.favs") || "[]"); } catch (e) { return []; } })();
@@ -1414,6 +1422,72 @@ map.on("zoomstart", () => { fieldCanvas.style.display = "none"; arrowCanvas.styl
 map.on("moveend zoomend", () => { drawField(); startParticles(); });
 window.addEventListener("resize", () => { resizeParticles(); map.invalidateSize(); drawField(); });
 
+// ───────── 거리 재기 ─────────
+let measuring = false, mPts = [], mLayer = L.layerGroup().addTo(map);
+function bearing(a, b) {
+  const r = Math.PI / 180, y = Math.sin((b.lng - a.lng) * r) * Math.cos(b.lat * r);
+  const x = Math.cos(a.lat * r) * Math.sin(b.lat * r) - Math.sin(a.lat * r) * Math.cos(b.lat * r) * Math.cos((b.lng - a.lng) * r);
+  return (Math.atan2(y, x) / r + 360) % 360;
+}
+function drawMeasure() {
+  mLayer.clearLayers();
+  if (!mPts.length) return;
+  L.polyline(mPts, { color: "#ffd54a", weight: 2.5, dashArray: "6 5", interactive: false }).addTo(mLayer);
+  let total = 0;
+  mPts.forEach((p, i) => {
+    L.circleMarker(p, { radius: 4, color: "#ffd54a", fillColor: "#ffd54a", fillOpacity: 1, interactive: false }).addTo(mLayer);
+    if (i) {
+      const d = map.distance(mPts[i - 1], p); total += d;
+      const mid = L.latLng((mPts[i - 1].lat + p.lat) / 2, (mPts[i - 1].lng + p.lng) / 2);
+      L.marker(mid, { interactive: false, icon: L.divIcon({ className: "m-lab", iconSize: [0, 0],
+        html: `<span>${(d / 1000).toFixed(1)}km · ${(d / 1852).toFixed(1)}nm · ${Math.round(bearing(mPts[i - 1], p))}°</span>` }) }).addTo(mLayer);
+    }
+  });
+  $("measurebar").innerHTML = `📏 합계 <b>${(total / 1000).toFixed(1)} km</b> · <b>${(total / 1852).toFixed(1)} 해리</b> · ${mPts.length}점
+    <button id="mundo">되돌리기</button><button id="mdone">끝내기</button>`;
+  $("mundo").onclick = () => { mPts.pop(); drawMeasure(); };
+  $("mdone").onclick = stopMeasure;
+}
+function startMeasure() {
+  measuring = true; mPts = []; mLayer.clearLayers();
+  $("measurebar").hidden = false; $("measurebar").innerHTML = `📏 지도를 눌러 점을 찍으세요 <button id="mdone">끝내기</button>`;
+  $("mdone").onclick = stopMeasure;
+  map.getContainer().classList.add("measuring");
+}
+function stopMeasure() { measuring = false; mPts = []; mLayer.clearLayers(); $("measurebar").hidden = true; map.getContainer().classList.remove("measuring"); }
+
+// ───────── 주소(#)에 화면 상태 저장 · 키보드 ─────────
+let hashTimer = 0;
+function writeHash() {
+  clearTimeout(hashTimer);
+  hashTimer = setTimeout(() => {
+    const c = map.getCenter();
+    const parts = [c.lat.toFixed(3), c.lng.toFixed(3), map.getZoom().toFixed(2), st.layer, st.model];
+    if (st.time) parts.push(new Date(st.time).toISOString().slice(0, 13).replace(/[-T]/g, ""));
+    if (popLL) parts.push("p" + popLL.lat.toFixed(4) + "," + popLL.lng.toFixed(4));
+    history.replaceState(null, "", "#" + parts.join("/"));
+  }, 300);
+}
+function readHash() {
+  const h = location.hash.slice(1).split("/"); if (h.length < 3) return null;
+  const o = { lat: +h[0], lon: +h[1], z: +h[2], layer: h[3], model: h[4] };
+  for (const x of h.slice(5)) {
+    if (/^\d{10}$/.test(x)) o.time = Date.UTC(+x.slice(0, 4), +x.slice(4, 6) - 1, +x.slice(6, 8), +x.slice(8, 10));
+    else if (x[0] === "p") { const [a, b] = x.slice(1).split(",").map(Number); if (a === a && b === b) o.pin = L.latLng(a, b); }
+  }
+  return isFinite(o.lat) && isFinite(o.lon) ? o : null;
+}
+map.on("moveend", writeHash);
+document.addEventListener("keydown", e => {
+  if (e.target.closest("input, textarea")) return;
+  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+    const v = +slider.value + (e.key === "ArrowRight" ? 1 : -1);
+    if (v < 0 || v > +slider.max) return;
+    slider.value = v; loadCurrent(); updatePopup(); writeHash(); e.preventDefault();
+  } else if (e.key === " ") { $("play").click(); e.preventDefault(); }
+  else if (e.key === "Escape") { if (measuring) stopMeasure(); else closeDetail(); $("layermenu").hidden = true; $("search").hidden = true; }
+});
+
 // ───────── 시작 ─────────
 (async function init() {
   buildChips();
@@ -1427,8 +1501,15 @@ window.addEventListener("resize", () => { resizeParticles(); map.invalidateSize(
   const ms = st.meta.models;
   const avail = MODEL_ORDER.filter(id => ms[id]);
   if (!avail.length) { msg("예보 데이터가 비어 있어요."); return; }
+  const hs = readHash();
   st.model = ms[store.get("model")] ? store.get("model") : avail[0];
   st.layer = LAYERS[store.get("layer")] ? store.get("layer") : "wind";
+  if (hs) {
+    if (hs.model && ms[hs.model] && MODEL_ORDER.includes(hs.model)) st.model = hs.model;
+    if (hs.layer && LAYERS[hs.layer] && LAYERS[hs.layer].name) st.layer = hs.layer;
+    if (hs.time) st.time = hs.time;
+    map.setView([hs.lat, hs.lon], isFinite(hs.z) ? hs.z : 6);
+  }
   if (st.layer === "wave" && !ms[st.model].wave) st.layer = "wind";
   if (!layerAvailable(st.layer) || !LAYERS[st.layer].name) st.layer = "wind";
   const g = st.meta.grid;
@@ -1450,7 +1531,9 @@ window.addEventListener("resize", () => { resizeParticles(); map.invalidateSize(
   };
   refreshChips(); buildSlider(); drawLegend(); resizeParticles();
   if (st.layer === "sst") showSST(true);
-  await loadCurrent();
+  if (LAYERS[st.layer].tiles) { const l = st.layer; st.layer = "wind"; await loadCurrent(); setLayer(l); }
+  else await loadCurrent();
+  if (hs && hs.pin) openDetail(hs.pin);
   startParticles();
 })();
 
