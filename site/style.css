@@ -215,3 +215,7 @@ body.detail-open .leaflet-control-zoom { display: none; }
   #top { gap: 6px; }
   .chip { padding: 6px 10px; }
 }
+
+.hovertip { position: absolute; z-index: 800; pointer-events: none; display: none; background: rgba(14,17,23,0.85); color: #fff;
+  font-size: 12px; font-weight: 600; padding: 3px 7px; border-radius: 6px; white-space: nowrap; }
+.nowmark { position: absolute; top: -20px; width: 2px; height: 12px; background: #ffd54a; border-radius: 1px; transform: translateX(-1px); }

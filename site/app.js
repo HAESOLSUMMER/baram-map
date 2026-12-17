@@ -758,6 +758,10 @@ function buildSlider() {
   slider.value = idx; st.time = times[idx].t;
   const marks = $("daymarks"); marks.innerHTML = "";
   const t0 = times[0].t, t1 = times[times.length - 1].t;
+  if (Date.now() > t0 && Date.now() < t1) {
+    const nm = document.createElement("i"); nm.className = "nowmark"; nm.title = "지금";
+    nm.style.left = ((Date.now() - t0) / (t1 - t0) * 100) + "%"; marks.appendChild(nm);
+  }
   const days = (t1 - t0) / 86400e3;
   const every = days > 8 && innerWidth < 600 ? 2 : 1;   // 기간이 길고 화면이 좁으면 하루씩 건너뛰어 표시
   let nDay = 0;
@@ -1421,6 +1425,30 @@ map.on("movestart zoomstart", () => { stopParticles(); });
 map.on("zoomstart", () => { fieldCanvas.style.display = "none"; arrowCanvas.style.display = "none"; });
 map.on("moveend zoomend", () => { drawField(); startParticles(); });
 window.addEventListener("resize", () => { resizeParticles(); map.invalidateSize(); drawField(); });
+
+// ───────── 마우스 위치 값 (PC) ─────────
+const hoverTip = L.DomUtil.create("div", "hovertip", map.getContainer());
+let hoverRaf = 0;
+map.on("mousemove", e => {
+  if (hoverRaf || matchMedia("(pointer: coarse)").matches) return;
+  hoverRaf = requestAnimationFrame(() => {
+    hoverRaf = 0;
+    const Ly = LAYERS[st.layer];
+    const f = Ly.obs ? sstField : (st.cur && st.cur[Ly.src]);
+    if (!f || Ly.tiles) { hoverTip.style.display = "none"; return; }
+    const v = scalarOf(st.layer, f, st.cur || {})(e.latlng.lat, e.latlng.lng);
+    if (!(v === v)) { hoverTip.style.display = "none"; return; }
+    let txt = isWindLayer(st.layer) ? `${wsConv(v).toFixed(1)} ${wsUnit()}` : `${v.toFixed(Ly.unit === "m" || Ly.unit === "m/s" ? 1 : 0)} ${Ly.unit}`;
+    if (st.cur && st.cur.wind && (st.layer === "wind" || st.layer === "gust")) {
+      const w = st.cur.wind, u = sampler(w.u, w)(e.latlng.lat, e.latlng.lng), vv = sampler(w.v, w)(e.latlng.lat, e.latlng.lng);
+      txt = `${arrow((Math.atan2(-u, -vv) * 180 / Math.PI + 360) % 360)} ` + txt;
+    }
+    hoverTip.innerHTML = txt;
+    hoverTip.style.display = "block";
+    hoverTip.style.left = (e.containerPoint.x + 14) + "px"; hoverTip.style.top = (e.containerPoint.y - 10) + "px";
+  });
+});
+map.on("mouseout movestart", () => { hoverTip.style.display = "none"; });
 
 // ───────── 거리 재기 ─────────
 let measuring = false, mPts = [], mLayer = L.layerGroup().addTo(map);
