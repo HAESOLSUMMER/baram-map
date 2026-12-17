@@ -11,6 +11,7 @@ ECMWF·GFS·ICON 모델을 무료 공개 데이터에서 직접 받아 오고, G
   - **GFS 0.25° + GFS-Wave**: 바람, 돌풍, 기온, 강수, 파도
   - **ICON 전 지구(약 13km)**: 바람, 돌풍, 기온, 강수 (파도 없음)
   - **KMA(KIM)**: 인증키가 있어야 해서 아직 연결 안 됨 (아래 'KMA 연결' 참고)
+- **수온 탭**: 국립수산과학원 RISA 실시간 관측소(약 210곳) 수온을 지도에 표시, 30분마다 갱신
 - 지도를 누르면 그 지점의 모델별 값과 시간별 예보가 나옵니다.
 
 ## 설치 (처음 한 번)
@@ -57,12 +58,14 @@ UM 모델은 2026년 3월 31일에 생산이 끝나서, 지금 기상청 수치�
 | `fetch/fetch.py` | 예보 다운로드 → 영역 자르기 → PNG로 저장 + `meta.json` 작성 |
 | `site/index.html`, `app.js`, `style.css` | 지도 화면 (Leaflet + 캔버스 입자 애니메이션) |
 | `site/coast.json` | 해안선·국경선 (Natural Earth) |
-| `.github/workflows/update.yml` | 3시간마다 실행 + GitHub Pages 배포 |
+| `fetch/risa.py` | 국립수산과학원 RISA 실시간 수온 → `risa.json` |
+| `.github/workflows/update.yml` | 3시간마다 예보·수온 갱신 + GitHub Pages 배포 |
+| `.github/workflows/risa.yml` | 30분마다 수온만 갱신 |
 | `kma_probe.py` | 기상청 KIM 자료 형식 확인용 |
 
 ## 참고
 
-- 데이터 출처: ECMWF Open Data (CC BY 4.0), NOAA/NCEP (GFS, GFS-Wave), DWD Open Data (ICON). 배경지도 © Esri.
+- 데이터 출처: ECMWF Open Data (CC BY 4.0), NOAA/NCEP (GFS, GFS-Wave), DWD Open Data (ICON), 국립수산과학원 RISA(수온). 배경지도 © Esri, OpenStreetMap.
 - 강수는 직전 3시간 평균 강수강도(mm/h)입니다.
 - 파향은 '파도가 오는 방향'입니다. 화면의 파도 입자는 파도가 진행하는 쪽으로 움직입니다.
 - 공개 저장소는 60일 동안 아무 변경이 없으면 GitHub가 자동 실행을 멈추는데, 워크플로가 50일마다 빈 커밋을 남겨 이를 막습니다.
