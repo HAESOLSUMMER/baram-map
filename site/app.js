@@ -28,7 +28,10 @@ const LAYERS = {
     stops: [[0,"rgba(40,50,70,0)"],[0.1,"rgba(120,170,230,0.55)"],[0.5,"#4f86d9"],[1,"#2e5fc2"],[2,"#2fae6b"],[4,"#e0d23d"],[7,"#f08c2f"],[12,"#de3b3b"],[20,"#b22ba8"]],
     ticks: [0.1,1,2,5,10,20] },
 };
-const LAYER_ORDER = ["wind", "gust", "wave", "temp", "rain"];
+LAYERS.sst = { name: "수온", unit: "°C", lo: 0, hi: 30, obs: true,
+  stops: [[0,"#3b2a86"],[4,"#2f4fc0"],[8,"#2f8fd8"],[12,"#2fb5b0"],[15,"#4fbf6a"],[18,"#b5d23e"],[21,"#f1d54b"],[24,"#f4a13d"],[27,"#e0503a"],[30,"#9e1b32"]],
+  ticks: [0,5,10,15,20,25,30] };
+const LAYER_ORDER = ["wind", "gust", "wave", "temp", "rain", "sst"];
 const DAYS = ["일","월","화","수","목","금","토"];
 const DIRS = ["북","북북동","북동","동북동","동","동남동","남동","남남동","남","남남서","남서","서남서","서","서북서","북서","북북서"];
 
@@ -221,6 +224,7 @@ function drawField() {
   fieldCanvas.width = w; fieldCanvas.height = h;
   fieldCanvas.style.width = size.x + "px"; fieldCanvas.style.height = size.y + "px";
   fieldCanvas.style.display = "";
+  if (LAYERS[st.layer].obs) { fctx.clearRect(0, 0, w, h); return; }   // 수온 탭은 관측소 표시만
   if (!st.cur) return;
   const f = st.cur[LAYERS[st.layer].src];
   if (!f) { fctx.clearRect(0, 0, w, h); return; }
@@ -438,7 +442,7 @@ async function loadCurrent() {
   const seq = ++loadSeq;
   const times = modelTimes(st.model), it = times[+slider.value];
   st.time = it.t;
-  $("timelabel").textContent = fmtTime(it.t);
+  setTimeLabel();
   const m = st.meta.models[st.model];
   const kinds = ["wind", "met"].concat(m.wave ? ["wave"] : []);
   const slow = setTimeout(() => { if (seq === loadSeq) msg("불러오는 중…"); }, 400);
@@ -468,8 +472,76 @@ function setModel(id) {
 }
 function setLayer(id) {
   st.layer = id; store.set("layer", id);
-  refreshChips(); drawLegend(); drawField(); buildFlow();
+  if (id === "sst" && st.playing) $("play").click();
+  showSST(id === "sst");
+  refreshChips(); drawLegend(); drawField(); buildFlow(); setTimeLabel();
 }
+function setTimeLabel() {
+  if (st.layer === "sst") {
+    $("timelabel").textContent = sstData ? `실시간 관측 · ${fmtKst(sstData.generated)} 기준` : "실시간 관측 불러오는 중…";
+  } else if (st.time != null) {
+    $("timelabel").textContent = fmtTime(st.time);
+  }
+}
+
+// ───────── 수온 (국립수산과학원 RISA 실시간 관측) ─────────
+let sstData = null, sstLayer = null, sstLoaded = 0;
+const fmtKst = iso => {
+  const d = new Date(iso); if (isNaN(d)) return "-";
+  return fmtTime(d.getTime()).replace(/시$/, "시 " + String(new Date(d.getTime() + 9 * 3600e3).getUTCMinutes()).padStart(2, "0") + "분");
+};
+function sstColor(v) {
+  const Ly = LAYERS.sst, lut = lutFor("sst");
+  const k = Math.max(0, Math.min(511, Math.round((v - Ly.lo) / (Ly.hi - Ly.lo) * 511))) * 4;
+  return `rgb(${lut[k]},${lut[k + 1]},${lut[k + 2]})`;
+}
+async function showSST(on) {
+  document.body.classList.toggle("obs-mode", on);
+  if (!on) { if (sstLayer) map.removeLayer(sstLayer); return; }
+  if (!sstData || Date.now() - sstLoaded > 10 * 60e3) {
+    try {
+      const r = await fetch("data/risa.json?t=" + Math.floor(Date.now() / 300e3), { cache: "no-store" });
+      sstData = await r.json(); sstLoaded = Date.now();
+      if (sstLayer) { map.removeLayer(sstLayer); sstLayer = null; }
+    } catch (e) { msg("수온 관측 자료를 불러오지 못했어요", 2500); return; }
+  }
+  if (st.layer !== "sst") return;
+  if (!sstLayer) sstLayer = buildSSTLayer(sstData);
+  sstLayer.addTo(map); setTimeLabel(); sstZoomClass();
+}
+function buildSSTLayer(data) {
+  const g = L.layerGroup();
+  const list = [...data.stations].sort((a, b) => (a.stale - b.stale) || (a.org === "국립수산과학원") - (b.org === "국립수산과학원"));
+  for (const o of list.reverse()) {
+    const v = o.s;
+    const nifs = o.org === "국립수산과학원", kma = o.org === "기상청";
+    const html = `<div class="sst-m ${o.stale ? "stale" : ""} ${nifs ? "nifs" : ""} ${kma ? "kma" : ""}"
+      style="${o.stale ? "" : "background:" + sstColor(v)}">${o.stale ? "–" : v.toFixed(1)}</div>`;
+    const mk = L.marker([o.lat, o.lon], {
+      icon: L.divIcon({ className: "sst-icon", html, iconSize: [36, 18], iconAnchor: [18, 9] }),
+      bubblingMouseEvents: false, riseOnHover: true, zIndexOffset: o.stale ? -500 : (nifs ? 200 : 0),
+    });
+    mk.bindPopup(() => sstPopup(o), { maxWidth: 280 });
+    g.addLayer(mk);
+  }
+  return g;
+}
+function sstPopup(o) {
+  const f = v => (v == null ? "-" : v.toFixed(1) + "°");
+  const layers = o.m != null || o.d != null
+    ? `<tr><th>표층</th><th>중층</th><th>저층</th></tr><tr class="cur"><td>${f(o.s)}</td><td>${f(o.m)}</td><td>${f(o.d)}</td></tr>`
+    : `<tr><th>표층 수온</th></tr><tr class="cur"><td>${f(o.s)}</td></tr>`;
+  return `<div class="pop"><h4>${o.name} <span class="sub">(${o.sea})</span></h4>
+    <div class="sub">${o.org} · ${o.time ? fmtKst(o.time) : "-"}</div>
+    ${o.stale ? '<p class="sub" style="color:#f4a13d">점검 중이거나 하루 넘게 갱신이 없어요</p>' : `<table>${layers}</table>`}
+    ${o.org === "기상청" ? '<div class="sub">기상청 부이는 얕은 수심(0.5~1m)에서 관측해 수산과학원 수온과 차이가 있을 수 있어요.</div>' : ""}
+    <div class="sub">자료: 국립수산과학원 RISA</div></div>`;
+}
+function sstZoomClass() {
+  const z = map.getZoom(), c = map.getContainer();
+  c.classList.toggle("sst-dots", z < 7.5);
+}
+map.on("zoomend", sstZoomClass);
 
 slider.addEventListener("input", () => { loadCurrent(); updatePopup(); });
 
@@ -571,6 +643,7 @@ window.addEventListener("resize", () => { resizeParticles(); map.invalidateSize(
   L.rectangle([[g.lat0, g.lon0], [g.lat1, g.lon1]], { color: "#ffffff", weight: 1, opacity: 0.25, fill: false, interactive: false }).addTo(map);
   map.setMaxBounds([[g.lat0 - 4, g.lon0 - 6], [g.lat1 + 4, g.lon1 + 6]]);
   refreshChips(); buildSlider(); drawLegend(); resizeParticles();
+  if (st.layer === "sst") showSST(true);
   await loadCurrent();
   startParticles();
 })();
