@@ -16,8 +16,15 @@
 <header id="top">
   <div class="brand">바람지도</div>
   <div id="models" class="chips"></div>
+  <button id="searchbtn" class="chip base" aria-label="검색">🔍</button>
   <button id="basemap" class="chip base">🗺 어둡게</button>
 </header>
+
+<div id="search" hidden>
+  <form id="sform"><input id="sinput" type="search" placeholder="장소 검색 (예: 강릉항, 울릉도)" autocomplete="off">
+    <button type="button" id="locbtn" title="내 위치">◎</button><button type="button" id="sclose">✕</button></form>
+  <div id="sresults"></div>
+</div>
 
 <div id="runinfo"></div>
 
@@ -45,6 +52,7 @@
     <div id="dtabs"></div>
     <div id="dsun"></div>
     <div id="docean"></div>
+    <button id="dfav" aria-label="즐겨찾기">☆</button>
     <button id="dclose" aria-label="닫기">✕</button>
   </div>
   <div id="dtable"></div>

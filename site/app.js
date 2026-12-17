@@ -59,11 +59,13 @@ Object.assign(LAYERS, {
   per: { name: "주기", unit: "s", lo: 0, hi: 16, stops: [[0,"#3a4a6b"],[5,"#4c6a8f"],[8,"#5d8fa8"],[10,"#79b38a"],[12,"#c7c95a"],[14,"#e8a44a"],[16,"#e06a3a"]], ticks: [] },
 });
 LAYERS.wave.need = "wave";
+LAYERS.radar = { name: "레이더", unit: "", tiles: "radar", lo: 0, hi: 1, stops: [[0, "#000000"], [1, "#000000"]], ticks: [] };
+LAYERS.satellite = { name: "위성(적외)", unit: "", tiles: "sat", lo: 0, hi: 1, stops: [[0, "#000000"], [1, "#000000"]], ticks: [] };
 const LAYER_ORDER = ["wind", "gust", "wave", "swell1", "current", "temp", "rain", "sst"];
 const LAYER_GROUPS = [
   ["바람·기압", ["wind", "gust", "pressure"]],
   ["기온·습도", ["temp", "feel", "dew", "rh"]],
-  ["비·구름", ["rain", "clouds", "cape"]],
+  ["비·구름", ["rain", "clouds", "cape", "radar", "satellite"]],
   ["파도·바다", ["wave", "swell1", "swell2", "swell3", "wwave", "energy", "current", "sst"]],
 ];
 const UNITS = { ms: ["m/s", 1], kt: ["kt", 1.943844], kmh: ["km/h", 3.6] };
@@ -316,7 +318,7 @@ function drawField() {
   fieldCanvas.style.display = "";
   drawArrows();
   const Ly0 = LAYERS[st.layer];
-  if (Ly0.nofill) { fctx.clearRect(0, 0, w, h); return; }        // 흐름 탭: 색 없이 화살표·입자만
+  if (Ly0.nofill || Ly0.tiles) { fctx.clearRect(0, 0, w, h); return; }        // 흐름 탭: 색 없이 화살표·입자만
   const f = Ly0.obs ? sstField : (st.cur && st.cur[Ly0.src]);      // 수온 탭: HYCOM 수온 + 관측소
   if (!f) { fctx.clearRect(0, 0, w, h); return; }
   const val = scalarOf(st.layer, f, st.cur || {}), lut = lutFor(st.layer), Ly = LAYERS[st.layer];
@@ -527,7 +529,7 @@ function spawn(p) {
   return p;
 }
 function startParticles() {
-  if (running || !st.particles) return;
+  if (running || !st.particles || (st.layer && LAYERS[st.layer].tiles)) return;
   running = true;
   L.DomUtil.setPosition(pc, map.containerPointToLayerPoint([0, 0]));
   buildProj();
@@ -680,7 +682,9 @@ function refreshChips() {
   });
   const more = $("layermore");
   if (more) { const inQuick = LAYER_ORDER.includes(st.layer); more.classList.toggle("on", !inQuick); more.textContent = inQuick ? "☰ 레이어" : "☰ " + LAYERS[st.layer].name; }
-  if (LAYERS[st.layer].ocean) {
+  if (LAYERS[st.layer].tiles) {
+    $("runinfo").textContent = LAYERS[st.layer].tiles === "radar" ? "RainViewer 강수 레이더 · 10분 간격 최근 2시간" : "NASA GIBS · 히마와리 적외(Band 13)";
+  } else if (LAYERS[st.layer].ocean) {
     $("runinfo").textContent = `HYCOM 해양모델 1/12° · ${fmtTime(Date.parse(ms.hycom.runTime))} 기준`;
   } else {
     const id = dm(), m = ms[id];
@@ -711,7 +715,30 @@ function drawLegend() {
   t.appendChild(u);
 }
 
+// ───────── 레이더·위성 (타일) ─────────
+let tileFrames = [], tileLayer = null, tileKind = null;
+async function loadFrames(kind) {
+  if (kind === "radar") {
+    const d = await (await fetch("https://api.rainviewer.com/public/weather-maps.json", { cache: "no-store" })).json();
+    return d.radar.past.map(f => ({ t: f.time * 1000,
+      url: `${d.host}${f.path}/256/{z}/{x}/{y}/2/1_1.png`, maxNative: 7, attr: "레이더 &copy; RainViewer" }));
+  }
+  return [{ t: null, url: "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/Himawari_AHI_Band13_Clean_Infrared/default/default/GoogleMapsCompatible_Level6/{z}/{y}/{x}.png",
+    maxNative: 6, attr: "위성 &copy; NASA GIBS / JMA Himawari" }];
+}
+function showTiles(i) {
+  const f = tileFrames[i]; if (!f) return;
+  if (tileLayer) map.removeLayer(tileLayer);
+  tileLayer = L.tileLayer(f.url, { pane: "field", opacity: tileKind === "sat" ? 0.75 : 0.85, maxNativeZoom: f.maxNative, maxZoom: 18, attribution: f.attr }).addTo(map);
+  setTimeLabel();
+}
+function clearTiles() { if (tileLayer) { map.removeLayer(tileLayer); tileLayer = null; } tileKind = null; }
+
 function buildSlider() {
+  if (LAYERS[st.layer].tiles) {
+    slider.max = Math.max(0, tileFrames.length - 1); slider.value = slider.max;
+    $("daymarks").innerHTML = ""; return;
+  }
   const times = modelTimes(dm());
   slider.max = times.length - 1;
   const idx = nearestIdx(times, st.time ?? Date.now());
@@ -735,6 +762,7 @@ function buildSlider() {
 
 let loadSeq = 0;
 async function loadCurrent() {
+  if (LAYERS[st.layer].tiles) { showTiles(+slider.value); return; }
   const seq = ++loadSeq;
   const model = dm();
   const times = modelTimes(model), it = times[Math.min(+slider.value, times.length - 1)];
@@ -779,11 +807,24 @@ function setLayer(id) {
   showSST(id === "sst");
   refreshChips(); drawLegend();
   const src = LAYERS[id].src;
+  document.body.classList.toggle("tile-mode", !!LAYERS[id].tiles);
+  if (LAYERS[id].tiles) {
+    clearTiles(); tileKind = LAYERS[id].tiles; stopParticles(); drawField();
+    loadFrames(tileKind).then(fr => { if (st.layer !== id) return; tileFrames = fr; buildSlider(); showTiles(+slider.value); })
+      .catch(() => msg("레이더·위성 자료를 불러오지 못했어요", 2500));
+    return;
+  }
+  if (tileKind) { clearTiles(); buildSlider(); loadCurrent(); startParticles(); return; }
   if (dm() !== before) { buildSlider(); loadCurrent(); }   // 기상 모델 ↔ 해양·GFS 자료 전환
   else if (src && st.cur && !st.cur[src] && !LAYERS[id].obs) loadCurrent();   // 아직 안 받은 자료면 받기
   else { drawField(); buildFlow(); setTimeLabel(); }
 }
 function setTimeLabel() {
+  if (LAYERS[st.layer].tiles) {
+    const f = tileFrames[+slider.value];
+    $("timelabel").textContent = !f ? "불러오는 중…" : f.t ? `레이더 · ${fmtKst(new Date(f.t).toISOString())}` : "위성 적외 영상 · 최신 (약 2~3시간 지연)";
+    return;
+  }
   if (st.layer === "sst") {
     $("timelabel").textContent = sstData ? `실시간 관측 · ${fmtKst(sstData.generated)} 기준` : "실시간 관측 불러오는 중…";
   } else if (st.time != null) {
@@ -891,7 +932,7 @@ function pixelAt(img, lat, lon) {
   if (!img) return null;
   const g = st.meta.grid;
   const x0 = Math.round((lon - g.lon0) / g.res), y0 = Math.round((g.lat1 - lat) / g.res);
-  for (let r = 0; r <= 3; r++) {                 // 해안 근처면 가장 가까운 바다 칸을 찾음
+  for (let r = 0; r <= 2; r++) {                 // 해안 근처면 가장 가까운 바다 칸을 찾음 (최대 약 20km)
     let best = null, bd = 1e9;
     for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
       if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
@@ -1029,7 +1070,7 @@ function openDetail(ll) {
   document.body.classList.add("detail-open");
   $("detail").hidden = false;
   if (compass) { map.removeLayer(compass); compass = null; }
-  updateCompass(); buildDetail();
+  updateCompass(); buildDetail(); paintFavBtn();
   // 누른 지점이 예보표·시간 막대에 가리지 않게 지도를 옮김
   requestAnimationFrame(() => {
     const dh = $("detail").offsetHeight, bh = $("bottom").offsetHeight;
@@ -1280,6 +1321,76 @@ $("dtable").addEventListener("click", e => {
 });
 
 map.on("click", e => openDetail(e.latlng));
+
+// ───────── 장소 검색 · 내 위치 · 즐겨찾기 ─────────
+const favs = (() => { try { return JSON.parse(localStorage.getItem("baram.favs") || "[]"); } catch (e) { return []; } })();
+const favLayer = L.layerGroup().addTo(map);
+function saveFavs() { try { localStorage.setItem("baram.favs", JSON.stringify(favs)); } catch (e) {} drawFavs(); }
+function drawFavs() {
+  favLayer.clearLayers();
+  favs.forEach(f => L.marker([f.lat, f.lon], { icon: L.divIcon({ className: "fav-icon", html: `<span>★</span><b>${f.name}</b>`, iconSize: [12, 12], iconAnchor: [6, 6] }), bubblingMouseEvents: false })
+    .on("click", () => openDetail(L.latLng(f.lat, f.lon))).addTo(favLayer));
+  renderSearchList([]);
+}
+function isFav(ll) { return favs.findIndex(f => Math.abs(f.lat - ll.lat) < 0.002 && Math.abs(f.lon - ll.lng) < 0.002); }
+function paintFavBtn() { const b = $("dfav"); if (!b || !popLL) return; const on = isFav(popLL) >= 0; b.textContent = on ? "★" : "☆"; b.classList.toggle("on", on); }
+$("dfav").onclick = async () => {
+  if (!popLL) return;
+  const i = isFav(popLL);
+  if (i >= 0) favs.splice(i, 1);
+  else {
+    let name = `${popLL.lat.toFixed(3)}, ${popLL.lng.toFixed(3)}`;
+    try {
+      const r = await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${popLL.lat}&lon=${popLL.lng}&format=jsonv2&zoom=14&accept-language=ko`);
+      const d = await r.json(); if (d && d.name) name = d.name; else if (d && d.address) name = d.address.village || d.address.town || d.address.city || d.address.county || name;
+    } catch (e) {}
+    favs.push({ name: name + (Math.abs(popLL.lat) ? "" : ""), lat: +popLL.lat.toFixed(4), lon: +popLL.lng.toFixed(4) });
+  }
+  saveFavs(); paintFavBtn();
+};
+function renderSearchList(items) {
+  const box = $("sresults"); if (!box) return;
+  let html = items.map((r, i) => `<button class="sr" data-i="${i}"><b>${r.name || r.display_name.split(",")[0]}</b><span>${r.display_name}</span></button>`).join("");
+  if (!items.length && favs.length) html = `<div class="sgroup">즐겨찾기</div>` + favs.map((f, i) => `<button class="sr fav" data-f="${i}"><b>★ ${f.name}</b><span>${f.lat.toFixed(3)}, ${f.lon.toFixed(3)}</span></button>`).join("");
+  box.innerHTML = html;
+  box.querySelectorAll("[data-i]").forEach(b => b.onclick = () => { const r = items[+b.dataset.i]; goTo(+r.lat, +r.lon); });
+  box.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { const f = favs[+b.dataset.f]; goTo(f.lat, f.lon); });
+}
+function goTo(lat, lon) {
+  $("search").hidden = true;
+  map.flyTo([lat, lon], Math.max(map.getZoom(), 10), { duration: 0.8 });
+  map.once("moveend", () => openDetail(L.latLng(lat, lon)));
+}
+$("searchbtn").onclick = () => { const s_ = $("search"); s_.hidden = !s_.hidden; if (!s_.hidden) { renderSearchList([]); $("sinput").focus(); } };
+$("sclose").onclick = () => { $("search").hidden = true; };
+$("sform").onsubmit = async e => {
+  e.preventDefault();
+  const q = $("sinput").value.trim(); if (!q) return;
+  $("sresults").innerHTML = `<div class="sgroup">찾는 중…</div>`;
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=jsonv2&limit=8&accept-language=ko&countrycodes=kr,kp,jp,cn`);
+    const d = await r.json();
+    if (!d.length) { $("sresults").innerHTML = `<div class="sgroup">결과가 없어요</div>`; return; }
+    // 가게·건물보다 지명·항구·섬·해변 같은 장소를 먼저
+    const good = /ferry_terminal|harbour|port|marina|beach|island|islet|bay|cape|peninsula|lighthouse|pier|breakwater|city|town|village|hamlet|suburb|peak/;
+    const bad = /restaurant|cafe|bar|pub|fast_food|shop|hotel|motel|guest_house|bank|clinic|pharmacy|parking/;
+    const w = r => ({ place: 3, natural: 3, harbour: 3, waterway: 2, boundary: 2, leisure: 2, man_made: 2, tourism: 1, highway: 0 }[r.category || r.class] ?? -1)
+      + (good.test(r.type) ? 4 : 0) - (bad.test(r.type) ? 4 : 0) + (+r.importance || 0);
+    d.sort((x, y) => w(y) - w(x));
+    renderSearchList(d);
+  } catch (err) { $("sresults").innerHTML = `<div class="sgroup">검색하지 못했어요</div>`; }
+};
+let meMarker = null;
+$("locbtn").onclick = () => {
+  if (!navigator.geolocation) { msg("이 브라우저는 위치를 지원하지 않아요", 2500); return; }
+  navigator.geolocation.getCurrentPosition(p => {
+    const ll = L.latLng(p.coords.latitude, p.coords.longitude);
+    if (meMarker) map.removeLayer(meMarker);
+    meMarker = L.circleMarker(ll, { radius: 7, color: "#fff", weight: 2, fillColor: "#4fc3f7", fillOpacity: 1, interactive: false }).addTo(map);
+    goTo(ll.lat, ll.lng);
+  }, () => msg("위치를 가져오지 못했어요 (권한 확인)", 3000), { enableHighAccuracy: true, timeout: 10000 });
+};
+drawFavs();
 
 // ───────── 지도 이벤트 ─────────
 map.on("movestart zoomstart", () => { stopParticles(); });
