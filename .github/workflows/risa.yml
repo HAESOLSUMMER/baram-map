@@ -1,0 +1,58 @@
+name: 수온 업데이트
+
+on:
+  schedule:
+    - cron: "10,40 * * * *"     # 30분마다
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 패키지 설치
+        run: pip install requests
+
+      - name: 예보 데이터 불러오기 (마지막 예보 업데이트 결과)
+        uses: actions/cache/restore@v4
+        with:
+          path: site/data
+          key: data-none
+          restore-keys: data-
+
+      - name: 예보 데이터가 있는지 확인
+        run: test -f site/data/meta.json || { echo "아직 예보 데이터가 없어서 건너뜀"; exit 1; }
+
+      - name: 수온 받기 (국립수산과학원 RISA)
+        run: python fetch/risa.py
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

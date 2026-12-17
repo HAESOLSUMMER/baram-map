@@ -44,6 +44,9 @@ jobs:
           KMA_AUTH_KEY: ${{ secrets.KMA_AUTH_KEY }}
         run: python fetch/fetch.py
 
+      - name: 수온 받기 (국립수산과학원 RISA)
+        run: python fetch/risa.py
+
       - name: 데이터 저장
         uses: actions/cache/save@v4
         with:
