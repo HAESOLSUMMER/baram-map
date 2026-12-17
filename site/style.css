@@ -88,3 +88,6 @@ html, body { margin: 0; height: 100%; background: #0e1117; color: var(--fg);
 .obs-mode #play, .obs-mode #slider, .obs-mode #daymarks { visibility: hidden; }
 .obs-mode #runinfo { visibility: hidden; }
 .pop h4 .sub { font-weight: 400; }
+.pop .sub.ocean { color: var(--fg); margin: 6px 0 2px; }
+.pop .sub.ocean b { color: var(--accent); }
+.pop .sub.ocean span { color: var(--muted); }
