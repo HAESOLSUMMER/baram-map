@@ -81,6 +81,20 @@ RANGES = {
     "pr_max": 50.0, "swh": (0.0, 15.0), "dir": (0.0, 360.0), "per": (0.0, 25.0),
 }
 
+# 전체 수집 시간 한도: GitHub Actions 60분 제한 안에 배포까지 끝내도록 45분에서 멈춤
+START = time.time()
+GLOBAL_LIMIT = float(os.environ.get("FETCH_LIMIT_MIN", "45")) * 60
+MODEL_LIMIT = {"ecmwf": 15 * 60, "gfs": 15 * 60, "icon": 10 * 60, "hycom": 10 * 60}
+
+
+def out_of_time(model_start=None, model=None):
+    if time.time() - START > GLOBAL_LIMIT:
+        return True
+    if model_start and model and time.time() - model_start > MODEL_LIMIT.get(model, 900):
+        return True
+    return False
+
+
 S = requests.Session()
 S.headers["User-Agent"] = "baram-map/1.0 (personal weather map)"
 
@@ -354,7 +368,11 @@ def do_ecmwf():
     outdir = prepare("ecmwf", rid)
     log("ECMWF 실행", rid, root)
 
+    t_start = time.time()
+
     def one(step):
+        if out_of_time(t_start, "ecmwf"):
+            return step, None, None
         o = ec_fetch_fields(root, t, "oper", step, EC_OPER)
         w = ec_fetch_fields(root, t, "wave", step, EC_WAVE)
         return step, o, w
@@ -366,7 +384,7 @@ def do_ecmwf():
         results = dict((s, (o, w)) for s, o, w in ex.map(one, steps))
     for step in steps:
         o, w = results[step]
-        if o is None:
+        if o is None or "10u" not in o or "2t" not in o:
             continue
         tp = o.get("tp")
         if prev_tp is None or step == 0 or tp is None:
@@ -437,7 +455,11 @@ def do_gfs():
     log("GFS 실행", rid)
     done = []
 
+    t_start = time.time()
+
     def one(step):
+        if out_of_time(t_start, "gfs"):
+            return step, None
         atm = get(gfs_atm_url(t, step))
         time.sleep(0.6)                    # NOMADS 요청 제한(분당 120회) 배려: 2개 동시 × 0.6초 쉬기
         wav = get(gfs_wave_url(t, step))
@@ -531,7 +553,7 @@ def icon_find_run():
 
 
 def icon_single(param, t, step):
-    b = get(icon_url(param, t, step))
+    b = get(icon_url(param, t, step), timeout=60, tries=3)
     if b is None:
         return None
     for _, v in grib_messages(b):
@@ -558,8 +580,12 @@ def do_icon():
     outdir = prepare("icon", rid)
     params = ["U_10M", "V_10M", "VMAX_10M", "T_2M", "TOT_PREC", "CLCT", "PMSL", "TD_2M", "CAPE_ML"]
 
+    t_start = time.time()
+
     def one(step):
         res = {}
+        if out_of_time(t_start, "icon"):
+            return step, {p: None for p in params}
         for p in params:
             v = icon_single(p, t, step)
             res[p] = None if v is None else grid.apply(v)
@@ -568,7 +594,7 @@ def do_icon():
     steps = MODEL_STEPS["icon"]
     done = []
     prev, prev_step = None, None
-    with cf.ThreadPoolExecutor(6) as ex:
+    with cf.ThreadPoolExecutor(4) as ex:
         results = dict(ex.map(one, steps))
     for step in steps:
         r = results[step]
@@ -622,7 +648,7 @@ def do_hycom():
     chunk = 24
     deadline = time.time() + 600
     for c0 in range(steps[0], steps[-1] + 1, chunk):
-        if time.time() > deadline:
+        if time.time() > deadline or out_of_time():
             log("HYCOM: 시간 초과로 중단")
             break
         ts = t0 + dt.timedelta(hours=c0)
@@ -713,6 +739,12 @@ def finish(model, rid, steps, wave):
     if not steps:
         return OLD_META.get(model)
     mdir = os.path.join(DATA, model)
+    old = OLD_META.get(model)
+    if (len(steps) < 0.5 * len(MODEL_STEPS.get(model, steps)) and old and old.get("run") != rid
+            and os.path.isdir(os.path.join(mdir, old["run"]))):
+        log(f"{model}: 새 자료가 절반도 안 돼서 이전 자료 유지")
+        shutil.rmtree(os.path.join(mdir, rid), ignore_errors=True)
+        return old
     for old in os.listdir(mdir):          # 방금 받은 실행만 남기고 나머지 폴더 삭제
         if old != rid and os.path.isdir(os.path.join(mdir, old)):
             shutil.rmtree(os.path.join(mdir, old), ignore_errors=True)
@@ -735,6 +767,9 @@ def main():
     load_old_meta()
     models = dict(OLD_META)
     for name in [m.strip() for m in args.models.split(",") if m.strip()]:
+        if out_of_time():
+            log(f"{name}: 시간 한도로 건너뜀 (이전 자료 유지)")
+            continue
         try:
             res = MODELS[name]()
             if res:
