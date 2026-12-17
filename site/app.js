@@ -34,13 +34,49 @@ LAYERS.current = { name: "해류", unit: "m/s", src: "ocean", lo: 0, hi: 1.5, fl
 LAYERS.sst = { name: "수온", unit: "°C", lo: 0, hi: 30, obs: true, src: "ocean",
   stops: [[0,"#3b2a86"],[4,"#2f4fc0"],[8,"#2f8fd8"],[12,"#2fb5b0"],[15,"#4fbf6a"],[18,"#b5d23e"],[21,"#f1d54b"],[24,"#f4a13d"],[27,"#e0503a"],[30,"#9e1b32"]],
   ticks: [0,5,10,15,20,25,30] };
-const LAYER_ORDER = ["wind", "gust", "wave", "current", "temp", "rain", "sst"];
+// 추가 레이어 (Windy 레이어 메뉴 구성 참고)
+const WAVE_STOPS = LAYERS.wave.stops;
+Object.assign(LAYERS, {
+  pressure: { name: "기압", unit: "hPa", src: "atm", need: "atm", lo: 985, hi: 1040, flow: "wind", isobars: true,
+    stops: [[985,"#5b2a86"],[995,"#3b4cc0"],[1003,"#3f8fd8"],[1010,"#4fb6a8"],[1016,"#86c85c"],[1022,"#e3cf52"],[1028,"#f29a3d"],[1034,"#de4b3b"],[1040,"#9e1b32"]],
+    ticks: [990,1000,1010,1020,1030,1040] },
+  clouds: { name: "구름", unit: "%", src: "met", need: "cloud", lo: 0, hi: 100, flow: "wind",
+    stops: [[0,"rgba(30,40,60,0)"],[15,"rgba(120,130,145,0.15)"],[40,"rgba(170,178,190,0.5)"],[70,"rgba(210,214,222,0.75)"],[100,"rgba(245,246,250,0.92)"]],
+    ticks: [0,25,50,75,100] },
+  feel: { name: "체감 온도", unit: "°C", src: "met", lo: -30, hi: 35, flow: "wind", stops: LAYERS.temp.stops, ticks: [-20,-10,0,10,20,30] },
+  dew: { name: "이슬점", unit: "°C", src: "atm", need: "atm", lo: -30, hi: 30, flow: "wind", stops: LAYERS.temp.stops, ticks: [-20,-10,0,10,20,30] },
+  rh: { name: "습도", unit: "%", src: "atm", need: "atm", lo: 0, hi: 100, flow: "wind",
+    stops: [[0,"#8a5a2b"],[30,"#c99a4a"],[50,"#d9d27a"],[65,"#7cc46a"],[80,"#3fa3a0"],[90,"#2f6db3"],[100,"#2b3a8c"]], ticks: [0,20,40,60,80,100] },
+  cape: { name: "뇌우(CAPE)", unit: "J/kg", src: "atm", need: "atm", lo: 0, hi: 3000, log: true, flow: "wind",
+    stops: [[0,"rgba(40,50,70,0)"],[50,"rgba(90,140,200,0.4)"],[200,"#4f9ad9"],[500,"#5fbf6a"],[1000,"#e3cf52"],[1800,"#f08c2f"],[3000,"#c81d3a"]],
+    ticks: [100,500,1000,2000,3000] },
+  swell1: { name: "너울", unit: "m", src: "swell", need: "swell", lo: 0, hi: 6, flow: "wave", stops: WAVE_STOPS.filter(x => x[0] <= 6), ticks: [0,1,2,3,4,6] },
+  swell2: { name: "너울 2", unit: "m", src: "swell2", need: "swell", lo: 0, hi: 6, flow: "wave", stops: WAVE_STOPS.filter(x => x[0] <= 6), ticks: [0,1,2,3,4,6] },
+  swell3: { name: "너울 3", unit: "m", src: "swell3", need: "swell", lo: 0, hi: 6, flow: "wave", stops: WAVE_STOPS.filter(x => x[0] <= 6), ticks: [0,1,2,3,4,6] },
+  wwave: { name: "풍랑", unit: "m", src: "wwave", need: "swell", lo: 0, hi: 6, flow: "wave", stops: WAVE_STOPS.filter(x => x[0] <= 6), ticks: [0,1,2,3,4,6] },
+  energy: { name: "파도 에너지", unit: "kW/m", src: "wave", need: "wave", lo: 0, hi: 60, log: true, flow: "wave",
+    stops: [[0,"#33507a"],[3,"#3f78a8"],[8,"#46a8a0"],[15,"#7cc46a"],[25,"#d8d04c"],[40,"#ef8a3c"],[60,"#d8384a"]], ticks: [1,5,10,20,40,60] },
+  per: { name: "주기", unit: "s", lo: 0, hi: 16, stops: [[0,"#3a4a6b"],[5,"#4c6a8f"],[8,"#5d8fa8"],[10,"#79b38a"],[12,"#c7c95a"],[14,"#e8a44a"],[16,"#e06a3a"]], ticks: [] },
+});
+LAYERS.wave.need = "wave";
+const LAYER_ORDER = ["wind", "gust", "wave", "swell1", "current", "temp", "rain", "sst"];
+const LAYER_GROUPS = [
+  ["바람·기압", ["wind", "gust", "pressure"]],
+  ["기온·습도", ["temp", "feel", "dew", "rh"]],
+  ["비·구름", ["rain", "clouds", "cape"]],
+  ["파도·바다", ["wave", "swell1", "swell2", "swell3", "wwave", "energy", "current", "sst"]],
+];
+const UNITS = { ms: ["m/s", 1], kt: ["kt", 1.943844], kmh: ["km/h", 3.6] };
+const isWindLayer = id => id === "wind" || id === "gust";
+function wsConv(v) { return v * UNITS[st.unit || "ms"][1]; }
+function wsUnit() { return UNITS[st.unit || "ms"][0]; }
 const DAYS = ["일","월","화","수","목","금","토"];
 const DIRS = ["북","북북동","북동","동북동","동","동남동","남동","남남동","남","남남서","남서","서남서","서","서북서","북서","북북서"];
 
 // ───────── 상태 ─────────
 const st = {
   meta: null, model: "ecmwf", layer: "wind", time: null, playing: false, hourly: false,
+  particles: true, isobars: true, unit: "ms",
   fields: {}, cur: null,
 };
 const store = {
@@ -137,6 +173,15 @@ function decode(kind, img) {
       f.t[p] = ch(R.t[0], R.t[1], i);
       const s = d[i + 1] / 255; f.pr[p] = s * s * R.pr_max;
     }
+    f.cc = new Float32Array(n);
+    for (let p = 0, i = 0; p < n; p++, i += 4) f.cc[p] = d[i + 3] < 128 ? NaN : d[i + 2] / 255 * 100;
+  } else if (kind === "atm") {
+    f.msl = new Float32Array(n); f.td = new Float32Array(n); f.cape = new Float32Array(n);
+    for (let p = 0, i = 0; p < n; p++, i += 4) {
+      if (d[i + 3] < 128) { f.msl[p] = f.td[p] = f.cape[p] = NaN; continue; }
+      f.msl[p] = ch(R.msl[0], R.msl[1], i); f.td[p] = ch(R.td[0], R.td[1], i + 1);
+      const s = d[i + 2] / 255; f.cape[p] = s * s * R.cape_max;
+    }
   } else if (kind === "ocean") {
     f.cu = new Float32Array(n); f.cv = new Float32Array(n); f.st = new Float32Array(n);
     for (let p = 0, i = 0; p < n; p++, i += 4) {
@@ -186,7 +231,38 @@ function sampler(arr, f) {
   };
 }
 
-function scalarOf(layer, f) {
+function rhOf(t, td) { return 100 * Math.exp(17.625 * td / (243.04 + td)) / Math.exp(17.625 * t / (243.04 + t)); }
+function feelsLike(t, ws, rh) {
+  if (!(t === t)) return NaN;
+  const kmh = ws * 3.6;
+  if (t <= 10 && kmh > 4.8) return 13.12 + 0.6215 * t - 11.37 * Math.pow(kmh, 0.16) + 0.3965 * t * Math.pow(kmh, 0.16);
+  if (t >= 27 && rh === rh) {
+    const T = t * 9 / 5 + 32, R = rh;
+    const HI = -42.379 + 2.04901523 * T + 10.14333127 * R - 0.22475541 * T * R - 0.00683783 * T * T - 0.05481717 * R * R
+      + 0.00122874 * T * T * R + 0.00085282 * T * R * R - 0.00000199 * T * T * R * R;
+    return (HI - 32) * 5 / 9;
+  }
+  return t;
+}
+function scalarOf(layer, f, cur = st.cur || {}) {
+  if (layer === "pressure") return sampler(f.msl, f);
+  if (layer === "clouds") return sampler(f.cc, f);
+  if (layer === "dew") return sampler(f.td, f);
+  if (layer === "cape") return sampler(f.cape, f);
+  if (layer === "rh" && cur.met) {
+    const st_ = sampler(cur.met.t, cur.met), sd = sampler(f.td, f);
+    return (la, lo) => Math.min(100, rhOf(st_(la, lo), sd(la, lo)));
+  }
+  if (layer === "feel" && cur.wind) {
+    const stt = sampler(f.t, f), su = sampler(cur.wind.u, cur.wind), sv = sampler(cur.wind.v, cur.wind);
+    const sd = cur.atm ? sampler(cur.atm.td, cur.atm) : null;
+    return (la, lo) => { const t = stt(la, lo); return feelsLike(t, Math.hypot(su(la, lo), sv(la, lo)), sd ? rhOf(t, sd(la, lo)) : NaN); };
+  }
+  if (layer === "energy") {
+    const sh = sampler(f.hs, f), sp = sampler(f.p, f);
+    return (la, lo) => { const h = sh(la, lo); return 0.49 * h * h * sp(la, lo); };
+  }
+  if (layer === "swell1" || layer === "swell2" || layer === "swell3" || layer === "wwave") return sampler(f.hs, f);
   if (layer === "wind") {
     const su = sampler(f.u, f), sv = sampler(f.v, f);
     return (la, lo) => Math.hypot(su(la, lo), sv(la, lo));
@@ -243,7 +319,7 @@ function drawField() {
   if (Ly0.nofill) { fctx.clearRect(0, 0, w, h); return; }        // 흐름 탭: 색 없이 화살표·입자만
   const f = Ly0.obs ? sstField : (st.cur && st.cur[Ly0.src]);      // 수온 탭: HYCOM 수온 + 관측소
   if (!f) { fctx.clearRect(0, 0, w, h); return; }
-  const val = scalarOf(st.layer, f), lut = lutFor(st.layer), Ly = LAYERS[st.layer];
+  const val = scalarOf(st.layer, f, st.cur || {}), lut = lutFor(st.layer), Ly = LAYERS[st.layer];
   const alpha = BASEMAPS[baseId].alpha;
   const lats = new Float64Array(h), lons = new Float64Array(w);
   for (let y = 0; y < h; y++) lats[y] = map.containerPointToLatLng([0, y * SCALE + SCALE / 2]).lat;
@@ -259,6 +335,79 @@ function drawField() {
     }
   }
   fctx.putImageData(img, 0, 0);
+}
+
+// ───────── 등압선 ─────────
+const isoCache = new WeakMap();
+function isolines(f) {
+  if (isoCache.has(f)) return isoCache.get(f);
+  const W = f.W, H = f.H, g = st.meta.grid;
+  let a = Float32Array.from(f.msl);
+  for (let pass = 0; pass < 3; pass++) {             // 8비트 저장에서 생긴 계단을 부드럽게
+    const b = new Float32Array(a.length);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let sum = 0, n = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const yy = y + dy, xx = x + dx; if (yy < 0 || xx < 0 || yy >= H || xx >= W) continue;
+        const v = a[yy * W + xx]; if (v === v) { sum += v; n++; }
+      }
+      b[y * W + x] = n ? sum / n : NaN;
+    }
+    a = b;
+  }
+  let lo = Infinity, hi = -Infinity;
+  for (const v of a) if (v === v) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  const out = [];
+  for (let lv = Math.ceil(lo / 2) * 2; lv <= hi; lv += 2) {
+    const segs = [];
+    for (let y = 0; y < H - 1; y++) for (let x = 0; x < W - 1; x++) {
+      const v0 = a[y * W + x], v1 = a[y * W + x + 1], v2 = a[(y + 1) * W + x + 1], v3 = a[(y + 1) * W + x];
+      if (!(v0 === v0 && v1 === v1 && v2 === v2 && v3 === v3)) continue;
+      const pts = [];
+      const edge = (va, vb, xa, ya, xb, yb) => {
+        if ((va < lv) !== (vb < lv)) { const t = (lv - va) / (vb - va); pts.push(xa + (xb - xa) * t, ya + (yb - ya) * t); }
+      };
+      edge(v0, v1, x, y, x + 1, y); edge(v1, v2, x + 1, y, x + 1, y + 1);
+      edge(v2, v3, x + 1, y + 1, x, y + 1); edge(v3, v0, x, y + 1, x, y);
+      for (let k = 0; k + 3 < pts.length; k += 4) segs.push(pts[k], pts[k + 1], pts[k + 2], pts[k + 3]);
+    }
+    // 격자 좌표 → 위경도
+    const ll = new Float32Array(segs.length);
+    for (let k = 0; k < segs.length; k += 2) { ll[k] = g.lat1 - segs[k + 1] * g.res; ll[k + 1] = g.lon0 + segs[k] * g.res; }
+    out.push({ lv, ll });
+  }
+  isoCache.set(f, out);
+  return out;
+}
+function drawIsobars(f, size) {
+  const lines = isolines(f), z = map.getZoom();
+  actx.save();
+  const labels = [];
+  for (const { lv, ll } of lines) {
+    const major = lv % 4 === 0;
+    actx.beginPath();
+    let cand = null;
+    for (let k = 0; k < ll.length; k += 4) {
+      const p1 = map.latLngToContainerPoint([ll[k], ll[k + 1]]), p2 = map.latLngToContainerPoint([ll[k + 2], ll[k + 3]]);
+      if ((p1.x < -10 && p2.x < -10) || (p1.y < -10 && p2.y < -10) || (p1.x > size.x + 10 && p2.x > size.x + 10) || (p1.y > size.y + 10 && p2.y > size.y + 10)) continue;
+      actx.moveTo(p1.x, p1.y); actx.lineTo(p2.x, p2.y);
+      if (major && k % 160 === 0 && p1.x > 40 && p1.x < size.x - 40 && p1.y > 80 && p1.y < size.y - 180) {
+        if (labels.every(q => Math.hypot(q[0] - p1.x, q[1] - p1.y) > 170)) { labels.push([p1.x, p1.y, lv]); }
+      }
+    }
+    actx.strokeStyle = major ? "rgba(255,255,255,0.72)" : "rgba(255,255,255,0.4)";
+    actx.lineWidth = major ? 1.4 : 0.9;
+    actx.stroke();
+    void cand;
+  }
+  actx.font = "600 11px sans-serif"; actx.textAlign = "center"; actx.textBaseline = "middle";
+  for (const [x, y, lv] of labels) {
+    const t = String(lv), w = actx.measureText(t).width + 8;
+    actx.fillStyle = "rgba(14,17,23,0.75)"; actx.fillRect(x - w / 2, y - 8, w, 16);
+    actx.fillStyle = "#fff"; actx.fillText(t, x, y);
+  }
+  actx.restore();
+  void z;
 }
 
 // ───────── 방향 화살표 (흐름·파도·해류) ─────────
@@ -295,6 +444,7 @@ function drawArrows() {
   arrowCanvas.style.display = "";
   actx.setTransform(r, 0, 0, r, 0, 0);
   actx.clearRect(0, 0, size.x, size.y);
+  if (st.isobars && st.cur && st.cur.atm && !LAYERS[st.layer].ocean && !LAYERS[st.layer].obs) drawIsobars(st.cur.atm, size);
   const kind = LAYERS[st.layer].arrows;
   if (!kind || !st.cur) return;
   const gap = LAYERS[st.layer].nofill ? 46 : 58, z = map.getZoom();
@@ -354,8 +504,8 @@ function buildFlow() {
   } else if (kind === "ocean" && st.cur.ocean) {
     const f = st.cur.ocean, su = sampler(f.cu, f), sv = sampler(f.cv, f);
     flow = (la, lo) => [su(la, lo) * 22, sv(la, lo) * 22];   // 해류는 느려서 화면에서 잘 보이게 확대
-  } else if (kind === "wave" && st.cur.wave) {
-    const f = st.cur.wave, sd = sampler(f.d, f), sp = sampler(f.p, f);
+  } else if (kind === "wave" && st.cur[LAYERS[st.layer].src]) {
+    const f = st.cur[LAYERS[st.layer].src], sd = sampler(f.d, f), sp = sampler(f.p, f);
     flow = (la, lo) => {
       const d = sd(la, lo); if (d !== d) return [NaN, NaN];
       const to = (d + 180) * Math.PI / 180, s = 2 + sp(la, lo) * 0.7;
@@ -377,7 +527,7 @@ function spawn(p) {
   return p;
 }
 function startParticles() {
-  if (running) return;
+  if (running || !st.particles) return;
   running = true;
   L.DomUtil.setPosition(pc, map.containerPointToLayerPoint([0, 0]));
   buildProj();
@@ -421,7 +571,14 @@ function step() {
 
 // ───────── 시간 ─────────
 // 해류 탭은 HYCOM 자료를 쓰고, 나머지는 선택한 기상 모델을 쓴다
-function dm() { return LAYERS[st.layer].ocean && st.meta.models.hycom ? "hycom" : st.model; }
+function dm() {
+  const L_ = LAYERS[st.layer], ms = st.meta.models;
+  if (L_.ocean && ms.hycom) return "hycom";
+  if (L_.need && !(ms[st.model] && ms[st.model][L_.need])) {     // 이 모델에 없는 자료면 GFS로 대신
+    if (ms.gfs && ms.gfs[L_.need]) return "gfs";
+  }
+  return st.model;
+}
 function modelTimes(model, all = false) {
   const m = st.meta.models[model]; const t0 = Date.parse(m.runTime);
   const steps = (all || st.hourly) ? m.steps : m.steps.filter(s => s % 3 === 0);
@@ -465,25 +622,70 @@ function buildChips() {
     b.onclick = () => setLayer(id);
     lEl.appendChild(b);
   }
+  const more = document.createElement("button");
+  more.className = "chip more"; more.id = "layermore"; more.textContent = "☰ 레이어";
+  more.onclick = () => { $("layermenu").hidden = !$("layermenu").hidden; };
+  lEl.appendChild(more);
+  // 레이어 메뉴
+  const menu = $("layermenu");
+  let html = `<div class="lm-head">레이어 <button class="lm-x" aria-label="닫기">✕</button></div>`;
+  for (const [g, ids] of LAYER_GROUPS) {
+    html += `<div class="lm-group">${g}</div><div class="lm-items">` +
+      ids.map(id => `<button class="lm-item" data-layer="${id}">${LAYERS[id].name}</button>`).join("") + `</div>`;
+  }
+  html += `<div class="lm-group">표시</div><div class="lm-items">
+    <button class="lm-item tog" data-tog="particles">입자 애니메이션</button>
+    <button class="lm-item tog" data-tog="isobars">등압선</button></div>
+    <div class="lm-group">풍속 단위</div><div class="lm-items">` +
+    Object.entries(UNITS).map(([k, [n]]) => `<button class="lm-item" data-unit="${k}">${n}</button>`).join("") + `</div>`;
+  menu.innerHTML = html;
+  menu.querySelector(".lm-x").onclick = () => { menu.hidden = true; };
+  menu.querySelectorAll("[data-layer]").forEach(b => b.onclick = () => { setLayer(b.dataset.layer); if (innerWidth < 800) menu.hidden = true; });
+  menu.querySelectorAll("[data-tog]").forEach(b => b.onclick = () => {
+    const k = b.dataset.tog; st[k] = !st[k]; store.set(k, st[k] ? "1" : "0"); paintMenu();
+    if (k === "particles") { if (st.particles) startParticles(); else stopParticles(); }
+    if (k === "isobars") loadCurrent();
+  });
+  menu.querySelectorAll("[data-unit]").forEach(b => b.onclick = () => {
+    st.unit = b.dataset.unit; store.set("unit", st.unit); paintMenu(); drawLegend(); buildDetail(); updateCompass();
+  });
+}
+function paintMenu() {
+  const menu = $("layermenu");
+  menu.querySelectorAll("[data-tog]").forEach(b => b.classList.toggle("on", !!st[b.dataset.tog]));
+  menu.querySelectorAll("[data-unit]").forEach(b => b.classList.toggle("on", b.dataset.unit === st.unit));
+}
+function layerAvailable(id) {
+  const L_ = LAYERS[id], ms = st.meta.models;
+  if (L_.ocean || id === "sst") return !!ms.hycom || id === "sst";
+  if (!L_.need) return true;
+  return Object.values(ms).some(m => m && m[L_.need]);
 }
 function refreshChips() {
   const ms = st.meta.models;
   document.querySelectorAll("#models .chip").forEach(b => {
     const id = b.dataset.id, m = ms[id];
     b.classList.toggle("on", id === st.model);
-    b.disabled = !m || (st.layer === "wave" && !m.wave) || !!LAYERS[st.layer].ocean;
-    b.title = !m ? "아직 데이터 없음" : (st.layer === "wave" && !m.wave ? "파도 예보 없음" : MODEL_INFO[id].desc);
+    b.disabled = !m || !!LAYERS[st.layer].ocean;
+    b.title = !m ? "아직 데이터 없음" : MODEL_INFO[id].desc;
   });
-  document.querySelectorAll("#layers .chip").forEach(b => {
+  document.querySelectorAll("#layers .chip[data-id]").forEach(b => {
     const id = b.dataset.id;
     b.classList.toggle("on", id === st.layer);
-    b.disabled = (id === "wave" && !ms[st.model].wave) || ((id === "current" || id === "sst") && !ms.hycom && id === "current");
+    b.disabled = !layerAvailable(id);
   });
+  document.querySelectorAll("#layermenu [data-layer]").forEach(b => {
+    b.classList.toggle("on", b.dataset.layer === st.layer);
+    b.disabled = !layerAvailable(b.dataset.layer);
+  });
+  const more = $("layermore");
+  if (more) { const inQuick = LAYER_ORDER.includes(st.layer); more.classList.toggle("on", !inQuick); more.textContent = inQuick ? "☰ 레이어" : "☰ " + LAYERS[st.layer].name; }
   if (LAYERS[st.layer].ocean) {
     $("runinfo").textContent = `HYCOM 해양모델 1/12° · ${fmtTime(Date.parse(ms.hycom.runTime))} 기준`;
   } else {
-    const m = ms[st.model];
-    $("runinfo").textContent = `${MODEL_INFO[st.model].name} ${MODEL_INFO[st.model].desc} · ${fmtTime(Date.parse(m.runTime))} 실행`;
+    const id = dm(), m = ms[id];
+    const sub = id !== st.model ? ` (${MODEL_INFO[st.model].name}에 없는 자료라 GFS-Wave)` : "";
+    $("runinfo").textContent = `${MODEL_INFO[id].name} ${MODEL_INFO[id].desc} · ${fmtTime(Date.parse(m.runTime))} 실행${sub}`;
   }
 }
 
@@ -501,10 +703,11 @@ function drawLegend() {
   const t = $("legendticks"); t.innerHTML = "";
   for (const v of Ly.ticks) {
     const s = document.createElement("span");
-    s.style.left = ((tf(Ly, v) - tf(Ly, Ly.lo)) / (tf(Ly, Ly.hi) - tf(Ly, Ly.lo)) * 100) + "%"; s.textContent = v;
+    s.style.left = ((tf(Ly, v) - tf(Ly, Ly.lo)) / (tf(Ly, Ly.hi) - tf(Ly, Ly.lo)) * 100) + "%";
+    s.textContent = isWindLayer(st.layer) ? Math.round(wsConv(v)) : v;
     t.appendChild(s);
   }
-  const u = document.createElement("span"); u.className = "unit"; u.textContent = Ly.name + " (" + Ly.unit + ")";
+  const u = document.createElement("span"); u.className = "unit"; u.textContent = Ly.name + " (" + (isWindLayer(st.layer) ? wsUnit() : Ly.unit) + ")";
   t.appendChild(u);
 }
 
@@ -538,7 +741,12 @@ async function loadCurrent() {
   st.time = it.t;
   setTimeLabel();
   const m = st.meta.models[model];
-  const kinds = m.kind === "ocean" ? ["ocean"] : ["wind", "met"].concat(m.wave ? ["wave"] : []);
+  let kinds = m.kind === "ocean" ? ["ocean"] : ["wind", "met"].concat(m.wave ? ["wave"] : []);
+  if (m.kind !== "ocean") {
+    const src = LAYERS[st.layer].src;
+    if (src && !kinds.includes(src)) kinds.push(src);
+    if (m.atm && !kinds.includes("atm") && (st.isobars || st.layer === "feel")) kinds.push("atm");
+  }
   const slow = setTimeout(() => { if (seq === loadSeq) msg("불러오는 중…"); }, 400);
   try {
     const res = await Promise.all(kinds.map(k => getField(model, k, it.step)));
@@ -561,7 +769,6 @@ async function loadCurrent() {
 function setModel(id) {
   if (!st.meta.models[id]) return;
   st.model = id; store.set("model", id);
-  if (st.layer === "wave" && !st.meta.models[id].wave) st.layer = "wind";
   refreshChips(); buildSlider(); drawLegend(); loadCurrent(); updatePopup(); buildDetail();
 }
 function setLayer(id) {
@@ -571,7 +778,9 @@ function setLayer(id) {
   if (id === "sst" && st.playing) $("play").click();
   showSST(id === "sst");
   refreshChips(); drawLegend();
-  if (dm() !== before) { buildSlider(); loadCurrent(); }   // 기상 모델 ↔ 해양 모델 전환
+  const src = LAYERS[id].src;
+  if (dm() !== before) { buildSlider(); loadCurrent(); }   // 기상 모델 ↔ 해양·GFS 자료 전환
+  else if (src && st.cur && !st.cur[src] && !LAYERS[id].obs) loadCurrent();   // 아직 안 받은 자료면 받기
   else { drawField(); buildFlow(); setTimeLabel(); }
 }
 function setTimeLabel() {
@@ -697,9 +906,13 @@ function pixelAt(img, lat, lon) {
   return null;
 }
 const rng = (px, c, [lo, hi]) => lo + px[c] / 255 * (hi - lo);
-async function pointValues(model, step, lat, lon) {
+async function pointValues(model, step, lat, lon, light = false) {
   const m = st.meta.models[model], R = st.meta.ranges, o = {};
-  const kinds = ["wind", "met"].concat(m.wave ? ["wave"] : []).concat(m.swell ? ["swell", "swell2"] : []);
+  const kinds = ["wind", "met"].concat(m.wave ? ["wave"] : []);
+  if (!light) {
+    if (m.atm) kinds.push("atm");
+    if (m.swell) kinds.push("swell", "swell2", "swell3", "wwave");
+  }
   const imgs = await Promise.all(kinds.map(k => rawImage(model, k, step)));
   kinds.forEach((k, i) => {
     const px = pixelAt(imgs[i], lat, lon); if (!px) return;
@@ -711,8 +924,12 @@ async function pointValues(model, step, lat, lon) {
       if (m.cloud) o.cc = px[2] / 255 * 100;
     } else if (k === "wave") {
       o.h = rng(px, 0, R.swh); o.dir = rng(px, 1, R.dir); o.per = rng(px, 2, R.per);
+    } else if (k === "atm") {
+      o.msl = rng(px, 0, R.msl); o.td = rng(px, 1, R.td); const s = px[2] / 255; o.cape = s * s * R.cape_max;
+    } else if (k === "wwave") {
+      o.wwh = rng(px, 0, R.swh); o.wwd = rng(px, 1, R.dir); o.wwp = rng(px, 2, R.per);
     } else {
-      const n = k === "swell" ? 1 : 2;
+      const n = k === "swell" ? 1 : (k === "swell2" ? 2 : 3);
       o["s" + n + "h"] = rng(px, 0, R.swh); o["s" + n + "d"] = rng(px, 1, R.dir); o["s" + n + "p"] = rng(px, 2, R.per);
     }
   });
@@ -766,7 +983,7 @@ async function updateCompass() {
   };
   const wtimes = modelTimes(st.model, true), wi = nearestIdx(wtimes, t);
   const w = await pointValues(st.model, wtimes[wi].step, lat, lng);
-  if (ok(w.ws)) tags.push(tag(w.wd, "WIND", `${w.ws.toFixed(0)}m/s`, "#7fdcf0"));
+  if (ok(w.ws)) tags.push(tag(w.wd, "WIND", `${Math.round(wsConv(w.ws))}${wsUnit()}`, "#7fdcf0"));
   const sw = await swellAt(t, lat, lng);
   if (sw && ok(sw.s1h)) tags.push(tag(sw.s1d, "SWELL", `${sw.s1h.toFixed(1)}m, ${sw.s1p.toFixed(0)}s`, "#f5a35a"));
   if (sw && ok(sw.s2h)) tags.push(tag(sw.s2d, "SWELL 2", `${sw.s2h.toFixed(1)}m, ${sw.s2p.toFixed(0)}s`, "#5fe08a"));
@@ -789,12 +1006,10 @@ const ROWLUT = {
   temp: v => colorOf("temp", v), wind: v => colorOf("wind", v), wave: v => colorOf("wave", v),
   per: v => colorOf("per", v), energy: v => colorOf("energy", v),
 };
-LAYERS.per = { lo: 0, hi: 16, stops: [[0,"#3a4a6b"],[5,"#4c6a8f"],[8,"#5d8fa8"],[10,"#79b38a"],[12,"#c7c95a"],[14,"#e8a44a"],[16,"#e06a3a"]] };
-LAYERS.energy = { lo: 0, hi: 60, stops: [[0,"#33507a"],[3,"#3f78a8"],[8,"#46a8a0"],[15,"#7cc46a"],[25,"#d8d04c"],[40,"#ef8a3c"],[60,"#d8384a"]] };
 function colorOf(name, v) {
   if (!ok(v)) return "transparent";
   const Ly = LAYERS[name], lut = lutFor(name);
-  const k = Math.max(0, Math.min(511, Math.round((v - Ly.lo) / (Ly.hi - Ly.lo) * 511))) * 4;
+  const k = Math.max(0, Math.min(511, Math.round((tf(Ly, v) - tf(Ly, Ly.lo)) / (tf(Ly, Ly.hi) - tf(Ly, Ly.lo)) * 511))) * 4;
   return `rgba(${lut[k]},${lut[k + 1]},${lut[k + 2]},0.62)`;
 }
 function wxIcon(v, t) {
@@ -829,6 +1044,33 @@ function closeDetail() {
   $("detail").hidden = true;
   if (compass) { map.removeLayer(compass); compass = null; }
 }
+// 해 뜨고 지는 시각 (NOAA 근사식)
+function sunTimes(dayUtcMs, lat, lon) {
+  const rad = Math.PI / 180, d = new Date(dayUtcMs);
+  const N = Math.floor((Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - Date.UTC(d.getUTCFullYear(), 0, 0)) / 86400e3);
+  const calc = (zen, rising) => {
+    const lngHour = lon / 15, t = N + ((rising ? 6 : 18) - lngHour) / 24;
+    const M = 0.9856 * t - 3.289;
+    let L_ = M + 1.916 * Math.sin(M * rad) + 0.020 * Math.sin(2 * M * rad) + 282.634; L_ = (L_ + 360) % 360;
+    let RA = Math.atan(0.91764 * Math.tan(L_ * rad)) / rad; RA = (RA + 360) % 360;
+    RA = (RA + (Math.floor(L_ / 90) * 90 - Math.floor(RA / 90) * 90)) / 15;
+    const sinDec = 0.39782 * Math.sin(L_ * rad), cosDec = Math.cos(Math.asin(sinDec));
+    const cosH = (Math.cos(zen * rad) - sinDec * Math.sin(lat * rad)) / (cosDec * Math.cos(lat * rad));
+    if (cosH > 1 || cosH < -1) return NaN;
+    let H = rising ? 360 - Math.acos(cosH) / rad : Math.acos(cosH) / rad; H /= 15;
+    const T = H + RA - 0.06571 * t - 6.622, UT = ((T - lngHour) % 24 + 24) % 24;
+    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) + UT * 3600e3;
+  };
+  return { rise: calc(90.833, true), set: calc(90.833, false), dusk: calc(96, false) };
+}
+const hm = t => { if (!(t === t)) return "-"; const d = kst(t); return `${d.getUTCHours()}:${String(d.getUTCMinutes()).padStart(2, "0")}`; };
+function dms(v, pos, neg) {
+  const a = Math.abs(v), d = Math.floor(a), m = Math.floor((a - d) * 60), s_ = Math.round(((a - d) * 60 - m) * 60);
+  return `${v >= 0 ? pos : neg}${d}°${m}'${s_}"`;
+}
+st.dtab = "wave";
+const DTABS = [["basic", "기본"], ["wave", "파도"], ["compare", "모델 비교"], ["meteo", "미티어그램"]];
+
 async function buildDetail() {
   if (!popLL) return;
   const seq = ++detailSeq, { lat, lng } = popLL;
@@ -837,61 +1079,176 @@ async function buildDetail() {
   const startIdx = Math.max(0, all.findIndex(x => x.t >= Date.now() - 3 * 3600e3));
   const cols = all.slice(startIdx, startIdx + (st.hourly ? 96 : 64));
   detailCols = cols;
-  const swellSrc = m.swell ? "" : " (GFS)", waveSrc = m.wave ? "" : " (GFS)";
-  $("dtitle").innerHTML = `${lat.toFixed(3)}°N ${lng.toFixed(3)}°E <span>· ${MODEL_INFO[model].name}</span>`;
-  // 머리줄: 요일
-  let days = "";
-  { const out = []; let cur = null, n = 0;
-    cols.forEach(c => { const d = kst(c.t), lab = `${["일","월","화","수","목","금","토"][d.getUTCDay()]}요일 ${d.getUTCDate()}`;
-      if (lab !== cur) { if (cur) out.push(`<th colspan="${n}" class="day">${cur}</th>`); cur = lab; n = 0; } n++; });
-    if (cur) out.push(`<th colspan="${n}" class="day">${cur}</th>`); days = out.join(""); }
-  const td = (cls, inner, bg) => `<td class="${cls}"${bg ? ` style="background:${bg}"` : ""}>${inner}</td>`;
-  const rows = {
-    time: cols.map((c, i) => `<td class="hr" data-i="${i}">${kst(c.t).getUTCHours()}</td>`).join(""),
-  };
+  const tab = st.dtab;
+  $("dtabs").innerHTML = DTABS.map(([k, n]) => `<button class="${k === tab ? "on" : ""}" data-tab="${k}">${n}</button>`).join("");
+  $("dtitle").innerHTML = `${dms(lat, "N", "S")} ${dms(lng, "E", "W")} <span>· ${MODEL_INFO[model].name}</span>`;
+  // 일출·일몰 (선택한 시각의 날짜, 한국시간)
+  const kd = kst(st.time), dayUtc = Date.UTC(kd.getUTCFullYear(), kd.getUTCMonth(), kd.getUTCDate()) - 9 * 3600e3 + 12 * 3600e3;
+  const sun = sunTimes(dayUtc, lat, lng);
+  $("dsun").innerHTML = `일출 <b>${hm(sun.rise)}</b> · 일몰 <b>${hm(sun.set)}</b> · 황혼 <b>${hm(sun.dusk)}</b>`;
+  // 요일 머리줄
+  const dayKey = t => { const d = kst(t); return `${["일","월","화","수","목","금","토"][d.getUTCDay()]}요일 ${d.getUTCDate()}`; };
+  const groups = [];
+  cols.forEach((c, i) => { const k = dayKey(c.t); if (!groups.length || groups[groups.length - 1].k !== k) groups.push({ k, n: 0, i0: i }); groups[groups.length - 1].n++; });
+  const days = groups.map((g, gi) => `<th colspan="${g.n}" class="day" data-g="${gi}">${g.k}</th>`).join("");
+  const timeRow = cols.map((c, i) => `<td class="hr" data-i="${i}">${kst(c.t).getUTCHours()}</td>`).join("");
   const empty = cols.map(() => `<td class="ld">·</td>`).join("");
+  const R_ = (cls, lab) => `<tr class="${cls}"><th class="lab">${lab}</th>${empty}</tr>`;
+  const swellSrc = m.swell ? "" : " <small>GFS</small>", waveSrc = m.wave ? "" : " <small>GFS</small>";
+  let rowsHtml = "";
+  if (tab === "basic") {
+    rowsHtml = R_("r-wx", "날씨") + R_("r-t", "기온 <small>°C</small>") + R_("r-feel", "체감 온도 <small>°C</small>") +
+      R_("r-pr", "비 <small>mm</small>") + R_("r-w", `바람 <small>${wsUnit()}</small><br><small>돌풍</small>`) +
+      R_("r-cc", "구름 <small>%</small>") + R_("r-rh", "습도 <small>%</small>") + R_("r-msl", "기압 <small>hPa</small>");
+  } else if (tab === "wave") {
+    rowsHtml = R_("r-wx", "날씨") + R_("r-w", `바람 <small>${wsUnit()}</small><br><small>돌풍</small>`) +
+      R_("r-wave", `파도${waveSrc} <small>m</small>`) + R_("r-wavep", "파도 주기 <small>s</small>") +
+      R_("r-s1", `너울 1${swellSrc} <small>m</small>`) + R_("r-s1p", "너울 주기 <small>s</small>") +
+      R_("r-s2", "너울 2 <small>m</small>") + R_("r-s3", "너울 3 <small>m</small>") + R_("r-ww", "풍랑 <small>m</small>") +
+      R_("r-e", "파도 에너지 <small>kW/m</small>");
+  } else if (tab === "compare") {
+    for (const id of MODEL_ORDER) if (st.meta.models[id]) rowsHtml += R_(`r-cw-${id}`, `${MODEL_INFO[id].name} <small>바람</small>`);
+    for (const id of MODEL_ORDER) if (st.meta.models[id]) rowsHtml += R_(`r-ct-${id}`, `${MODEL_INFO[id].name} <small>기온</small>`);
+    for (const id of MODEL_ORDER) if (st.meta.models[id] && st.meta.models[id].wave) rowsHtml += R_(`r-ch-${id}`, `${MODEL_INFO[id].name} <small>파고</small>`);
+  }
+  const predRow = tab === "compare" ? `<tr class="r-pred"><th class="lab">예측 가능성</th>${groups.map((g, gi) => `<th colspan="${g.n}" class="pred" data-g="${gi}">…</th>`).join("")}</tr>` : "";
   $("dtable").innerHTML = `<table>
-    <tr><th class="lab"></th>${days}</tr>
-    <tr class="r-time"><th class="lab">시간</th>${rows.time}</tr>
-    <tr class="r-wx"><th class="lab">날씨</th>${empty}</tr>
-    <tr class="r-t"><th class="lab">기온 <small>°C</small></th>${empty}</tr>
-    <tr class="r-w"><th class="lab">바람 <small>m/s</small><br><small>돌풍</small></th>${empty}</tr>
-    <tr class="r-wave"><th class="lab">파도${waveSrc} <small>m</small></th>${empty}</tr>
-    <tr class="r-s1"><th class="lab">너울 1${swellSrc} <small>m</small></th>${empty}</tr>
-    <tr class="r-s1p"><th class="lab">너울 주기 <small>s</small></th>${empty}</tr>
-    <tr class="r-s2"><th class="lab">너울 2 <small>m</small></th>${empty}</tr>
-    <tr class="r-e"><th class="lab">파도 에너지 <small>kW/m</small></th>${empty}</tr>
+    <tr><th class="lab"></th>${days}</tr>${predRow}
+    <tr class="r-time"><th class="lab">시간</th>${timeRow}</tr>
+    ${tab === "meteo" ? `<tr><th class="lab">기온·비<br>기압<br><br>바람<br><small>돌풍</small></th><td colspan="${cols.length}" class="meteo-cell"><canvas id="meteo"></canvas></td></tr>` : rowsHtml}
   </table>`;
   const oc = await oceanAt(st.time, lat, lng);
   if (seq !== detailSeq) return;
-  $("docean").innerHTML = oc ? `해류 <b>${fx(oc.sp, 2)} m/s</b> ${arrow((oc.to + 180) % 360)} ${dirName(oc.to)}쪽으로 · 표층 수온 <b>${fx(oc.sst)}°</b> <span>HYCOM</span>` : "";
+  $("docean").innerHTML = oc ? `해류 <b>${fx(oc.sp, 2)} m/s</b> ${arrow((oc.to + 180) % 360)} ${dirName(oc.to)}쪽으로 · 표층 수온 <b>${fx(oc.sst)}°</b>` : "";
   highlightDetail();
-  // 열을 앞에서부터 차례로 채움
   const tbl = $("dtable").querySelector("table");
-  const cell = (rowCls, i) => tbl.querySelector(`tr.${rowCls}`).children[i + 1];
+  const cell = (rowCls, i) => { const tr = tbl.querySelector(`tr.${rowCls}`); return tr ? tr.children[i + 1] : null; };
+  const set = (r, i, html, bg) => { const el = cell(r, i); if (!el) return; el.className = ""; el.innerHTML = html; el.style.background = bg || ""; };
+  const vals = new Array(cols.length);
   let next = 0;
   const worker = async () => {
     while (next < cols.length) {
       const i = next++, c = cols[i];
+      if (tab === "compare") {
+        const per = {};
+        for (const id of MODEL_ORDER) {
+          const mm = st.meta.models[id]; if (!mm) continue;
+          const ts = modelTimes(id, true), j = nearestIdx(ts, c.t);
+          if (Math.abs(ts[j].t - c.t) > 1.6 * 3600e3) continue;
+          per[id] = await pointValues(id, ts[j].step, lat, lng, true);
+        }
+        if (seq !== detailSeq) return;
+        vals[i] = per;
+        for (const id of MODEL_ORDER) {
+          const v = per[id] || {};
+          set(`r-cw-${id}`, i, ok(v.ws) ? `${arrow(v.wd)}<b>${Math.round(wsConv(v.ws))}</b>` : "-", ROWLUT.wind(v.ws));
+          set(`r-ct-${id}`, i, ok(v.t) ? `${Math.round(v.t)}°` : "-", ROWLUT.temp(v.t));
+          set(`r-ch-${id}`, i, ok(v.h) ? `${arrow(v.dir)}${v.h.toFixed(1)}` : "-", ROWLUT.wave(v.h));
+        }
+        continue;
+      }
       const v = await pointValues(model, c.step, lat, lng);
-      let s = null;
-      if (!m.swell || !m.wave) s = await swellAt(c.t, lat, lng);
+      let sw = null;
+      if (!m.swell || !m.wave) sw = await swellAt(c.t, lat, lng);
       if (seq !== detailSeq) return;
-      const wv = m.wave ? v : (s || {});
-      const sw = m.swell ? v : (s || {});
-      const set = (r, html, bg) => { const el = cell(r, i); el.className = ""; el.innerHTML = html; el.style.background = bg || ""; };
-      set("r-wx", `<span class="wx">${wxIcon(v, c.t)}</span>`);
-      set("r-t", ok(v.t) ? `${Math.round(v.t)}°` : "-", ROWLUT.temp(v.t));
-      set("r-w", ok(v.ws) ? `${arrow(v.wd)}<b>${Math.round(v.ws)}</b><br><small>${ok(v.gust) ? Math.round(v.gust) : ""}</small>` : "-", ROWLUT.wind(v.ws));
-      set("r-wave", ok(wv.h) ? `${arrow(wv.dir)}${wv.h.toFixed(1)}` : "-", ROWLUT.wave(wv.h));
-      set("r-s1", ok(sw.s1h) ? `${arrow(sw.s1d)}${sw.s1h.toFixed(1)}` : "-", ROWLUT.wave(sw.s1h));
-      set("r-s1p", ok(sw.s1p) ? sw.s1p.toFixed(1) : "-", ROWLUT.per(sw.s1p));
-      set("r-s2", ok(sw.s2h) ? `${arrow(sw.s2d)}${sw.s2h.toFixed(1)}` : "-", ROWLUT.wave(sw.s2h));
+      vals[i] = v;
+      const wv = m.wave ? v : (sw || {}), s_ = m.swell ? v : (sw || {});
+      const prev = cols[i - 1], dt = prev ? (c.t - prev.t) / 3600e3 : (st.hourly ? 1 : 3);
+      const rh = ok(v.td) && ok(v.t) ? Math.min(100, rhOf(v.t, v.td)) : NaN;
+      const feel = feelsLike(v.t, v.ws, rh);
+      set("r-wx", i, `<span class="wx">${wxIcon(v, c.t)}</span>`);
+      set("r-t", i, ok(v.t) ? `${Math.round(v.t)}°` : "-", ROWLUT.temp(v.t));
+      set("r-feel", i, ok(feel) ? `${Math.round(feel)}°` : "-", ROWLUT.temp(feel));
+      const prSum = ok(v.pr) ? v.pr * dt : NaN;
+      set("r-pr", i, ok(prSum) && prSum >= 0.1 ? prSum.toFixed(1) : "", prSum >= 0.1 ? colorOf("rain", prSum / dt) : "");
+      set("r-w", i, ok(v.ws) ? `${arrow(v.wd)}<b>${Math.round(wsConv(v.ws))}</b><br><small>${ok(v.gust) ? Math.round(wsConv(v.gust)) : ""}</small>` : "-", ROWLUT.wind(v.ws));
+      set("r-cc", i, ok(v.cc) ? Math.round(v.cc) : "-", colorOf("clouds", v.cc));
+      set("r-rh", i, ok(rh) ? Math.round(rh) : "-", colorOf("rh", rh));
+      set("r-msl", i, ok(v.msl) ? Math.round(v.msl) : "-", colorOf("pressure", v.msl));
+      set("r-wave", i, ok(wv.h) ? `${arrow(wv.dir)}${wv.h.toFixed(1)}` : "-", ROWLUT.wave(wv.h));
+      set("r-wavep", i, ok(wv.per) ? wv.per.toFixed(1) : "-", ROWLUT.per(wv.per));
+      set("r-s1", i, ok(s_.s1h) ? `${arrow(s_.s1d)}${s_.s1h.toFixed(1)}` : "-", ROWLUT.wave(s_.s1h));
+      set("r-s1p", i, ok(s_.s1p) ? s_.s1p.toFixed(1) : "-", ROWLUT.per(s_.s1p));
+      set("r-s2", i, ok(s_.s2h) ? `${arrow(s_.s2d)}${s_.s2h.toFixed(1)}` : "-", ROWLUT.wave(s_.s2h));
+      set("r-s3", i, ok(s_.s3h) ? `${arrow(s_.s3d)}${s_.s3h.toFixed(1)}` : "-", ROWLUT.wave(s_.s3h));
+      set("r-ww", i, ok(s_.wwh) ? `${arrow(s_.wwd)}${s_.wwh.toFixed(1)}` : "-", ROWLUT.wave(s_.wwh));
       const e = ok(wv.h) && ok(wv.per) ? 0.49 * wv.h * wv.h * wv.per : NaN;
-      set("r-e", ok(e) ? (e < 10 ? e.toFixed(1) : Math.round(e)) : "-", ROWLUT.energy(e));
+      set("r-e", i, ok(e) ? (e < 10 ? e.toFixed(1) : Math.round(e)) : "-", ROWLUT.energy(e));
+      v._feel = feel; v._prSum = prSum; v._h = wv.h;
     }
   };
   await Promise.all([worker(), worker(), worker(), worker()]);
+  if (seq !== detailSeq) return;
+  if (tab === "compare") {
+    // 날마다 세 모델의 바람·기온 차이로 예측 가능성 추정
+    groups.forEach((g, gi) => {
+      let sum = 0, n = 0;
+      for (let i = g.i0; i < g.i0 + g.n; i++) {
+        const per = vals[i]; if (!per) continue;
+        const ws = Object.values(per).map(v => v.ws).filter(ok), ts = Object.values(per).map(v => v.t).filter(ok);
+        if (ws.length < 2) continue;
+        const sd = a => { const mu = a.reduce((x, y) => x + y, 0) / a.length; return Math.sqrt(a.reduce((x, y) => x + (y - mu) ** 2, 0) / a.length); };
+        sum += sd(ws) + 0.6 * sd(ts); n++;
+      }
+      const el = tbl.querySelector(`th.pred[data-g="${gi}"]`);
+      if (!el) return;
+      if (!n) { el.textContent = "-"; return; }
+      const score = Math.max(10, Math.min(100, Math.round((100 - (sum / n) * 14) / 10) * 10));
+      el.innerHTML = `<span class="predv" style="background:${score >= 70 ? "#2fae6b" : score >= 50 ? "#d9b13d" : "#d4573c"}">${score}%</span>`;
+    });
+  }
+  if (tab === "meteo") drawMeteogram(cols, vals);
+}
+
+// 미티어그램: 기온(선)·체감(점선)·강수(막대)·바람/돌풍·기압
+function drawMeteogram(cols, vals) {
+  const cv = $("meteo"); if (!cv) return;
+  const first = $("dtable").querySelector("td.hr"), colW = first ? first.offsetWidth : 40, W = cols.length * colW, H = 190, r = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = W * r; cv.height = H * r; cv.style.width = W + "px"; cv.style.height = H + "px";
+  const c = cv.getContext("2d"); c.scale(r, r);
+  const xs = i => i * colW + colW / 2;
+  const get = k => vals.map(v => (v ? v[k] : NaN));
+  const T = get("t"), F = get("_feel"), P = get("_prSum"), WS = get("ws"), G = get("gust"), MSL = get("msl");
+  const fin = a => a.filter(ok);
+  const tAll = fin(T.concat(F)); const tMin = Math.floor(Math.min(...tAll) - 1), tMax = Math.ceil(Math.max(...tAll) + 1);
+  const yT = v => 10 + (1 - (v - tMin) / Math.max(1, tMax - tMin)) * 70;
+  // 날짜 경계
+  c.strokeStyle = "rgba(255,255,255,0.12)"; c.lineWidth = 1;
+  cols.forEach((col, i) => { if (i && kst(col.t).getUTCDate() !== kst(cols[i - 1].t).getUTCDate()) { c.beginPath(); c.moveTo(i * colW, 0); c.lineTo(i * colW, H); c.stroke(); } });
+  // 강수 막대
+  const pMax = Math.max(2, ...fin(P));
+  P.forEach((v, i) => { if (ok(v) && v >= 0.1) { const h = v / pMax * 50; c.fillStyle = "rgba(79,150,230,0.8)"; c.fillRect(xs(i) - 12, 80 - h, 24, h);
+    c.fillStyle = "#9cc8ff"; c.font = "10px sans-serif"; c.textAlign = "center"; c.fillText(v.toFixed(1), xs(i), 78 - h); } });
+  // 기온·체감 선
+  const line = (arr, color, dash) => { c.beginPath(); c.setLineDash(dash || []); let first = true;
+    arr.forEach((v, i) => { if (!ok(v)) return; if (first) { c.moveTo(xs(i), yT(v)); first = false; } else c.lineTo(xs(i), yT(v)); });
+    c.strokeStyle = color; c.lineWidth = 2; c.stroke(); c.setLineDash([]); };
+  line(F, "rgba(255,170,120,0.7)", [4, 3]); line(T, "#ff6b5b");
+  c.fillStyle = "#fff"; c.font = "600 10px sans-serif"; c.textAlign = "center";
+  T.forEach((v, i) => { if (ok(v) && i % 2 === 0) c.fillText(`${Math.round(v)}°`, xs(i), yT(v) - 6); });
+  // 바람·돌풍 (아래쪽)
+  const wMax = Math.max(10, ...fin(G).map(wsConv)), yW = v => 182 - wsConv(v) / wMax * 80;
+  c.beginPath(); let st0 = true;
+  G.forEach((v, i) => { if (!ok(v)) return; if (st0) { c.moveTo(xs(i), yW(v)); st0 = false; } else c.lineTo(xs(i), yW(v)); });
+  c.strokeStyle = "rgba(200,140,255,0.8)"; c.lineWidth = 1.5; c.stroke();
+  c.beginPath(); st0 = true;
+  WS.forEach((v, i) => { if (!ok(v)) return; if (st0) { c.moveTo(xs(i), yW(v)); st0 = false; } else c.lineTo(xs(i), yW(v)); });
+  c.lineTo(xs(WS.length - 1), 182); c.lineTo(xs(0), 182); c.closePath();
+  c.fillStyle = "rgba(79,195,247,0.35)"; c.fill();
+  c.fillStyle = "#cfefff"; c.font = "10px sans-serif";
+  WS.forEach((v, i) => { if (ok(v) && i % 2 === 0) c.fillText(Math.round(wsConv(v)), xs(i), yW(v) - 4); });
+  // 기압
+  const mAll = fin(MSL);
+  if (mAll.length) {
+    const mMin = Math.min(...mAll) - 1, mMax = Math.max(...mAll) + 1, yM = v => 95 + (1 - (v - mMin) / (mMax - mMin)) * 40;
+    c.beginPath(); st0 = true;
+    MSL.forEach((v, i) => { if (!ok(v)) return; if (st0) { c.moveTo(xs(i), yM(v)); st0 = false; } else c.lineTo(xs(i), yM(v)); });
+    c.strokeStyle = "rgba(255,255,255,0.55)"; c.lineWidth = 1; c.stroke();
+    c.fillStyle = "rgba(255,255,255,0.7)";
+    MSL.forEach((v, i) => { if (ok(v) && i % 4 === 0) c.fillText(Math.round(v), xs(i), yM(v) - 4); });
+  }
+  c.textAlign = "left"; c.fillStyle = "rgba(255,255,255,0.55)"; c.font = "10px sans-serif";
+  c.fillText(`— 기온  ┄ 체감  ▮ 비(mm)  — 기압(hPa)  ▒ 바람/돌풍(${wsUnit()})`, 4, 10);
 }
 function highlightDetail() {
   if (!popLL || !detailCols.length) return;
@@ -910,8 +1267,12 @@ function highlightDetail() {
 }
 function updatePopup() { updateCompass(); highlightDetail(); }
 $("dclose").onclick = closeDetail;
+$("dtabs").addEventListener("click", e => {
+  const b = e.target.closest("button[data-tab]"); if (!b) return;
+  st.dtab = b.dataset.tab; store.set("dtab", st.dtab); buildDetail();
+});
 $("dtable").addEventListener("click", e => {
-  const tdEl = e.target.closest("td"); if (!tdEl) return;
+  const tdEl = e.target.closest("td"); if (!tdEl || tdEl.classList.contains("meteo-cell")) return;
   const idx = [...tdEl.parentNode.children].indexOf(tdEl) - 1, c = detailCols[idx];
   if (!c) return;
   const times = modelTimes(dm()), j = nearestIdx(times, c.t);
@@ -942,11 +1303,16 @@ window.addEventListener("resize", () => { resizeParticles(); map.invalidateSize(
   st.model = ms[store.get("model")] ? store.get("model") : avail[0];
   st.layer = LAYERS[store.get("layer")] ? store.get("layer") : "wind";
   if (st.layer === "wave" && !ms[st.model].wave) st.layer = "wind";
-  if (LAYERS[st.layer].ocean && !ms.hycom) st.layer = "wind";
+  if (!layerAvailable(st.layer) || !LAYERS[st.layer].name) st.layer = "wind";
   const g = st.meta.grid;
   L.rectangle([[g.lat0, g.lon0], [g.lat1, g.lon1]], { color: "#ffffff", weight: 1, opacity: 0.25, fill: false, interactive: false }).addTo(map);
   map.setMaxBounds([[g.lat0 - 4, g.lon0 - 6], [g.lat1 + 4, g.lon1 + 6]]);
   st.hourly = store.get("hourly", "0") === "1";
+  st.dtab = ["basic", "wave", "compare", "meteo"].includes(store.get("dtab")) ? store.get("dtab") : "wave";
+  st.particles = store.get("particles", "1") === "1";
+  st.isobars = store.get("isobars", "1") === "1";
+  st.unit = UNITS[store.get("unit", "ms")] ? store.get("unit", "ms") : "ms";
+  paintMenu();
   const hb = $("hourly");
   const paintHourly = () => { hb.classList.toggle("on", st.hourly); hb.textContent = st.hourly ? "1시간 ON" : "1시간"; };
   paintHourly();

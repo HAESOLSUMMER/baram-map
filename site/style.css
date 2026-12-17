@@ -96,7 +96,7 @@ html, body { margin: 0; height: 100%; background: #0e1117; color: var(--fg);
 .chip.hourly { flex: none; margin-left: auto; }
 
 /* 지점 예보표 */
-:root { --dh: 300px; }
+:root { --dh: 345px; }
 #detail { position: absolute; left: 0; right: 0; bottom: 0; height: var(--dh); z-index: 1001; background: rgba(14,17,23,0.97);
   border-top: 1px solid rgba(255,255,255,0.12); display: flex; flex-direction: column; padding-bottom: env(safe-area-inset-bottom); }
 #detail[hidden] { display: none; }
@@ -137,3 +137,38 @@ body.detail-open .leaflet-control-zoom { display: none; }
   #docean { display: none; }
 }
 .arrow { display: inline-block; }
+
+/* 레이어 메뉴 */
+.chip.more { flex: none; }
+#layermenu { position: absolute; z-index: 1002; right: 10px; top: calc(56px + env(safe-area-inset-top)); width: 300px; max-height: calc(100vh - 260px);
+  overflow: auto; background: rgba(14,17,23,0.97); border: 1px solid rgba(255,255,255,0.12); border-radius: 12px; padding: 8px 10px 12px;
+  box-shadow: 0 6px 24px rgba(0,0,0,0.5); }
+#layermenu[hidden] { display: none; }
+.lm-head { display: flex; justify-content: space-between; align-items: center; font-weight: 700; padding: 2px 2px 6px; }
+.lm-x { border: none; background: rgba(255,255,255,0.08); color: var(--fg); width: 26px; height: 26px; border-radius: 50%; cursor: pointer; }
+.lm-group { color: var(--muted); font-size: 11px; margin: 10px 2px 5px; }
+.lm-items { display: flex; flex-wrap: wrap; gap: 6px; }
+.lm-item { border: 1px solid rgba(255,255,255,0.14); background: var(--chip); color: var(--fg); border-radius: 8px; padding: 6px 10px;
+  font-size: 13px; cursor: pointer; font-family: inherit; }
+.lm-item.on { background: var(--accent); color: #06131c; border-color: var(--accent); font-weight: 700; }
+.lm-item:disabled { opacity: 0.35; }
+@media (max-width: 799px) {
+  #layermenu { left: 10px; right: 10px; width: auto; }
+}
+
+/* 상세 탭 */
+#dtabs { display: flex; gap: 4px; flex: none; }
+#dtabs button { border: 1px solid rgba(255,255,255,0.14); background: transparent; color: var(--fg); border-radius: 6px; padding: 3px 9px;
+  font-size: 12px; cursor: pointer; font-family: inherit; }
+#dtabs button.on { background: var(--accent); color: #06131c; border-color: var(--accent); font-weight: 700; }
+#dsun { font-size: 12px; color: var(--muted); white-space: nowrap; }
+#dsun b, #docean b { color: var(--fg); font-weight: 600; }
+#dtable th.pred { text-align: left; padding: 2px 6px; border-left: 1px dashed rgba(255,255,255,0.18); }
+.predv { display: inline-block; padding: 1px 6px; border-radius: 4px; color: #06131c; font-weight: 700; font-size: 11px; }
+#dtable td.meteo-cell { padding: 0; cursor: default; background: none !important; }
+#meteo { display: block; }
+.dhead { flex-wrap: wrap; row-gap: 4px; }
+@media (max-width: 799px) {
+  :root { --dh: 360px; }
+  #dsun { order: 5; width: 100%; }
+}
