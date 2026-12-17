@@ -28,22 +28,19 @@ const LAYERS = {
     stops: [[0,"rgba(40,50,70,0)"],[0.1,"rgba(120,170,230,0.55)"],[0.5,"#4f86d9"],[1,"#2e5fc2"],[2,"#2fae6b"],[4,"#e0d23d"],[7,"#f08c2f"],[12,"#de3b3b"],[20,"#b22ba8"]],
     ticks: [0.1,1,2,5,10,20] },
 };
-LAYERS.flow = { name: "흐름", unit: "m/s", src: "wind", lo: 0, hi: 30, flow: "wind", nofill: true, arrows: "wind",
-  stops: LAYERS.wind.stops, ticks: LAYERS.wind.ticks };
 LAYERS.current = { name: "해류", unit: "m/s", src: "ocean", lo: 0, hi: 1.5, flow: "ocean", ocean: true, arrows: "ocean",
   stops: [[0,"#1b2a5c"],[0.1,"#21508f"],[0.2,"#2479b5"],[0.35,"#2aa3b9"],[0.5,"#3cbf8f"],[0.7,"#a6d052"],[0.9,"#f1d54b"],[1.1,"#f49a3d"],[1.3,"#e0503a"],[1.5,"#b0204a"]],
   ticks: [0,0.25,0.5,0.75,1,1.5] };
-LAYERS.wave.arrows = "wave";
 LAYERS.sst = { name: "수온", unit: "°C", lo: 0, hi: 30, obs: true, src: "ocean",
   stops: [[0,"#3b2a86"],[4,"#2f4fc0"],[8,"#2f8fd8"],[12,"#2fb5b0"],[15,"#4fbf6a"],[18,"#b5d23e"],[21,"#f1d54b"],[24,"#f4a13d"],[27,"#e0503a"],[30,"#9e1b32"]],
   ticks: [0,5,10,15,20,25,30] };
-const LAYER_ORDER = ["wind", "flow", "gust", "wave", "current", "temp", "rain", "sst"];
+const LAYER_ORDER = ["wind", "gust", "wave", "current", "temp", "rain", "sst"];
 const DAYS = ["일","월","화","수","목","금","토"];
 const DIRS = ["북","북북동","북동","동북동","동","동남동","남동","남남동","남","남남서","남서","서남서","서","서북서","북서","북북서"];
 
 // ───────── 상태 ─────────
 const st = {
-  meta: null, model: "ecmwf", layer: "wind", time: null, playing: false,
+  meta: null, model: "ecmwf", layer: "wind", time: null, playing: false, hourly: false,
   fields: {}, cur: null,
 };
 const store = {
@@ -302,7 +299,7 @@ function drawArrows() {
   if (!kind || !st.cur) return;
   const gap = LAYERS[st.layer].nofill ? 46 : 58, z = map.getZoom();
   const showLabel = LAYERS[st.layer].nofill && z >= 7;
-  const lut = lutFor(st.layer === "flow" ? "wind" : st.layer), Ly = LAYERS[st.layer === "flow" ? "wind" : st.layer];
+  const lut = lutFor(st.layer), Ly = LAYERS[st.layer];
   actx.lineCap = "round"; actx.lineJoin = "round"; actx.font = "600 10px sans-serif"; actx.textAlign = "center";
   for (let y = gap / 2; y < size.y; y += gap) {
     for (let x = gap / 2; x < size.x; x += gap) {
@@ -425,9 +422,10 @@ function step() {
 // ───────── 시간 ─────────
 // 해류 탭은 HYCOM 자료를 쓰고, 나머지는 선택한 기상 모델을 쓴다
 function dm() { return LAYERS[st.layer].ocean && st.meta.models.hycom ? "hycom" : st.model; }
-function modelTimes(model) {
+function modelTimes(model, all = false) {
   const m = st.meta.models[model]; const t0 = Date.parse(m.runTime);
-  return m.steps.map(s => ({ step: s, t: t0 + s * 3600e3 }));
+  const steps = (all || st.hourly) ? m.steps : m.steps.filter(s => s % 3 === 0);
+  return steps.map(s => ({ step: s, t: t0 + s * 3600e3 }));
 }
 function kst(t) { return new Date(t + 9 * 3600e3); }
 function fmtTime(t, withDay = true) {
@@ -564,7 +562,7 @@ function setModel(id) {
   if (!st.meta.models[id]) return;
   st.model = id; store.set("model", id);
   if (st.layer === "wave" && !st.meta.models[id].wave) st.layer = "wind";
-  refreshChips(); buildSlider(); drawLegend(); loadCurrent(); updatePopup();
+  refreshChips(); buildSlider(); drawLegend(); loadCurrent(); updatePopup(); buildDetail();
 }
 function setLayer(id) {
   if (LAYERS[id].ocean && !st.meta.models.hycom) return;
@@ -664,84 +662,263 @@ $("play").onclick = async () => {
 };
 
 // ───────── 지점 클릭 팝업 ─────────
-let popup = null, popLL = null;
+let popLL = null;
 function dirName(deg) { return DIRS[Math.round(((deg % 360) + 360) % 360 / 22.5) % 16]; }
 function arrow(fromDeg) { return `<span class="arrow" style="transform:rotate(${fromDeg + 180}deg)">↑</span>`; }
 const fx = (v, d = 1) => (v === v && v != null ? v.toFixed(d) : "-");
+const ok = v => v === v && v != null;
 
-async function valuesAt(model, step, lat, lon) {
-  const m = st.meta.models[model];
-  const kinds = ["wind", "met"].concat(m.wave ? ["wave"] : []);
-  const fs = await Promise.all(kinds.map(k => getField(model, k, step).catch(() => null)));
-  const o = {};
-  const w = fs[0], me = fs[1], wv = fs[2];
-  if (w) {
-    const u = sampler(w.u, w)(lat, lon), v = sampler(w.v, w)(lat, lon);
-    o.ws = Math.hypot(u, v); o.wd = (Math.atan2(-u, -v) * 180 / Math.PI + 360) % 360; o.gust = sampler(w.g, w)(lat, lon);
+// ───────── 지점 값 읽기 (원본 PNG에서 한 점만) ─────────
+const rawCache = new Map();
+function rawImage(model, kind, step) {
+  const url = fieldURL(model, kind, step);
+  if (!rawCache.has(url)) {
+    rawCache.set(url, loadImageData(url).catch(() => null));
+    if (rawCache.size > 400) rawCache.delete(rawCache.keys().next().value);
   }
-  if (me) { o.t = sampler(me.t, me)(lat, lon); o.pr = sampler(me.pr, me)(lat, lon); }
-  if (wv) {
-    o.h = sampler(wv.hs, wv)(lat, lon); o.per = sampler(wv.p, wv)(lat, lon);
-    if (!(o.h >= 0)) { o.h = NaN; }
-    const sd = sampler(wv.d, wv); o.dir = sd(lat, lon);
+  return rawCache.get(url);
+}
+function pixelAt(img, lat, lon) {
+  if (!img) return null;
+  const g = st.meta.grid;
+  const x0 = Math.round((lon - g.lon0) / g.res), y0 = Math.round((g.lat1 - lat) / g.res);
+  for (let r = 0; r <= 3; r++) {                 // 해안 근처면 가장 가까운 바다 칸을 찾음
+    let best = null, bd = 1e9;
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+      const x = x0 + dx, y = y0 + dy;
+      if (x < 0 || y < 0 || x >= img.width || y >= img.height) continue;
+      const i = (y * img.width + x) * 4;
+      if (img.data[i + 3] < 128) continue;
+      const dd = dx * dx + dy * dy; if (dd < bd) { bd = dd; best = i; }
+    }
+    if (best != null) return img.data.subarray(best, best + 4);
   }
+  return null;
+}
+const rng = (px, c, [lo, hi]) => lo + px[c] / 255 * (hi - lo);
+async function pointValues(model, step, lat, lon) {
+  const m = st.meta.models[model], R = st.meta.ranges, o = {};
+  const kinds = ["wind", "met"].concat(m.wave ? ["wave"] : []).concat(m.swell ? ["swell", "swell2"] : []);
+  const imgs = await Promise.all(kinds.map(k => rawImage(model, k, step)));
+  kinds.forEach((k, i) => {
+    const px = pixelAt(imgs[i], lat, lon); if (!px) return;
+    if (k === "wind") {
+      const u = rng(px, 0, R.uv), v = rng(px, 1, R.uv);
+      o.ws = Math.hypot(u, v); o.wd = (Math.atan2(-u, -v) * 180 / Math.PI + 360) % 360; o.gust = rng(px, 2, R.gust);
+    } else if (k === "met") {
+      o.t = rng(px, 0, R.t); const s = px[1] / 255; o.pr = s * s * R.pr_max;
+      if (m.cloud) o.cc = px[2] / 255 * 100;
+    } else if (k === "wave") {
+      o.h = rng(px, 0, R.swh); o.dir = rng(px, 1, R.dir); o.per = rng(px, 2, R.per);
+    } else {
+      const n = k === "swell" ? 1 : 2;
+      o["s" + n + "h"] = rng(px, 0, R.swh); o["s" + n + "d"] = rng(px, 1, R.dir); o["s" + n + "p"] = rng(px, 2, R.per);
+    }
+  });
   return o;
 }
-
+// GFS-Wave 너울(1·2)은 가장 가까운 시각의 값을 가져옴
+async function swellAt(t, lat, lon) {
+  const g = st.meta.models.gfs; if (!g || !g.swell) return null;
+  const times = modelTimes("gfs", true), i = nearestIdx(times, t);
+  if (Math.abs(times[i].t - t) > 1.6 * 3600e3) return null;
+  const v = await pointValues("gfs", times[i].step, lat, lon);
+  return v;
+}
 async function oceanAt(t, lat, lon) {
   if (!st.meta.models.hycom) return null;
-  const times = modelTimes("hycom"), i = nearestIdx(times, t);
+  const times = modelTimes("hycom", true), i = nearestIdx(times, t);
   if (Math.abs(times[i].t - t) > 2 * 3600e3) return null;
-  try {
-    const f = await getField("hycom", "ocean", times[i].step);
-    const u = sampler(f.cu, f)(lat, lon), v = sampler(f.cv, f)(lat, lon), s = sampler(f.st, f)(lat, lon);
-    if (u !== u) return null;
-    return { sp: Math.hypot(u, v), to: (Math.atan2(u, v) * 180 / Math.PI + 360) % 360, sst: s };
-  } catch (e) { return null; }
+  const px = pixelAt(await rawImage("hycom", "ocean", times[i].step), lat, lon);
+  if (!px) return null;
+  const R = st.meta.ranges, u = rng(px, 0, R.cur), v = rng(px, 1, R.cur);
+  return { sp: Math.hypot(u, v), to: (Math.atan2(u, v) * 180 / Math.PI + 360) % 360, sst: rng(px, 2, R.sst) };
 }
-const waveCell = v => (v.h === v.h && v.h != null)
-  ? `${fx(v.h)}m ${fx(v.per, 0)}s` : "-";
-const waveDirCell = v => (v.dir === v.dir && v.dir != null && v.h === v.h)
-  ? `${arrow(v.dir)} ${dirName(v.dir)}` : "-";
 
-async function updatePopup() {
-  if (!popup || !popLL || !map.hasLayer(popup)) return;
-  const { lat, lng } = popLL;
-  const rows = [];
-  for (const id of MODEL_ORDER) {
-    const m = st.meta.models[id]; if (!m) continue;
-    const times = modelTimes(id), i = nearestIdx(times, st.time);
-    if (Math.abs(times[i].t - st.time) > 2 * 3600e3) continue;
-    rows.push([id, await valuesAt(id, times[i].step, lat, lng)]);
+// ───────── 지점 나침반 (바람·너울 방향) ─────────
+let compass = null;
+function tagSVG(fromDeg, name, value, color, push = 0) {
+  const rot = fromDeg - 90;                     // 원점에서 '오는 쪽'으로 뻗은 꼬리표
+  const flip = (fromDeg % 360) > 180;           // 왼쪽 반원은 글자가 뒤집히지 않게
+  const nameW = name.length * 6.6 + 10, valW = value.length * 6.4 + 12, x0 = 22 + push, w = nameW + valW;
+  // 180° 뒤집을 때는 글자 위치를 미리 바꿔 두면 회전 후 제자리에 옴
+  const vx = flip ? x0 + w - valW / 2 : x0 + valW / 2, nx = flip ? x0 + nameW / 2 : x0 + valW + nameW / 2;
+  const inner = `<text x="${vx}" y="0" class="tv">${value}</text><text x="${nx}" y="0" class="tn">${name}</text>`;
+  const txt = flip ? `<g transform="rotate(180 ${x0 + w / 2} 0)">${inner}</g>` : inner;
+  return `<g transform="rotate(${rot})">
+    <path d="M${10 + push} 0 L${x0} -8 L${x0} 8 Z" fill="${color}"/>
+    <rect x="${x0}" y="-8" width="${valW}" height="16" fill="${color}"/>
+    <rect x="${x0 + valW}" y="-8" width="${nameW}" height="16" rx="3" fill="#2a2f36"/>
+    ${txt}</g>`;
+}
+async function updateCompass() {
+  if (!popLL) return;
+  const { lat, lng } = popLL, t = st.time;
+  const tags = [], used = [];
+  // 방향이 비슷한 꼬리표는 겹치지 않게 바깥으로 밀어냄
+  const tag = (deg, name, value, color) => {
+    let push = 0;
+    for (const u of used) { const dd = Math.abs(((deg - u.deg + 540) % 360) - 180); if (dd < 24) push = Math.max(push, u.push + u.len + 8); }
+    const len = name.length * 6.6 + 10 + value.length * 6.4 + 12 + 12;
+    used.push({ deg, push, len });
+    return tagSVG(deg, name, value, color, push);
+  };
+  const wtimes = modelTimes(st.model, true), wi = nearestIdx(wtimes, t);
+  const w = await pointValues(st.model, wtimes[wi].step, lat, lng);
+  if (ok(w.ws)) tags.push(tag(w.wd, "WIND", `${w.ws.toFixed(0)}m/s`, "#7fdcf0"));
+  const sw = await swellAt(t, lat, lng);
+  if (sw && ok(sw.s1h)) tags.push(tag(sw.s1d, "SWELL", `${sw.s1h.toFixed(1)}m, ${sw.s1p.toFixed(0)}s`, "#f5a35a"));
+  if (sw && ok(sw.s2h)) tags.push(tag(sw.s2d, "SWELL 2", `${sw.s2h.toFixed(1)}m, ${sw.s2p.toFixed(0)}s`, "#5fe08a"));
+  if ((!sw || !ok(sw.s1h)) && ok(w.h)) tags.push(tag(w.dir, "WAVES", `${w.h.toFixed(1)}m, ${fx(w.per, 0)}s`, "#f5a35a"));
+  const html = `<svg class="compass" viewBox="-200 -200 400 400" width="400" height="400">
+    <circle r="92" fill="none" stroke="rgba(255,255,255,0.75)" stroke-width="1.2"/>
+    ${tags.join("")}
+    <circle r="7" fill="none" stroke="#fff" stroke-width="2.5"/><circle r="2.5" fill="#fff"/></svg>`;
+  if (!compass) {
+    compass = L.marker(popLL, { interactive: false, keyboard: false, zIndexOffset: 1000,
+      icon: L.divIcon({ className: "compass-icon", html, iconSize: [400, 400], iconAnchor: [200, 200] }) }).addTo(map);
+  } else {
+    compass.setLatLng(popLL);
+    compass.getElement() && (compass.getElement().innerHTML = html);
   }
-  const ts = modelTimes(st.model), i0 = nearestIdx(ts, st.time), hrs = [];
-  for (let j = 0; j < 9 && ts[i0 + j]; j++) hrs.push([ts[i0 + j], await valuesAt(st.model, ts[i0 + j].step, lat, lng)]);
-  const hasWave = rows.some(([, v]) => v.h === v.h && v.h != null);
-  let html = `<div class="pop"><h4>${lat.toFixed(2)}°N ${lng.toFixed(2)}°E · ${fmtTime(st.time)}</h4><table>
-    <tr><th>모델</th><th>바람</th><th>돌풍</th><th>기온</th><th>강수</th>${hasWave ? "<th>파고·주기</th><th>파향</th>" : ""}</tr>`;
-  for (const [id, v] of rows) {
-    html += `<tr class="${id === st.model ? "cur" : ""}"><td>${MODEL_INFO[id].name}</td>
-      <td>${v.ws === v.ws ? arrow(v.wd) + " " + fx(v.ws) : "-"}</td><td>${fx(v.gust)}</td><td>${fx(v.t)}°</td><td>${fx(v.pr)}</td>
-      ${hasWave ? `<td>${waveCell(v)}</td><td>${waveDirCell(v)}</td>` : ""}</tr>`;
+}
+
+// ───────── 지점 예보표 (시간대별) ─────────
+const ROWLUT = {
+  temp: v => colorOf("temp", v), wind: v => colorOf("wind", v), wave: v => colorOf("wave", v),
+  per: v => colorOf("per", v), energy: v => colorOf("energy", v),
+};
+LAYERS.per = { lo: 0, hi: 16, stops: [[0,"#3a4a6b"],[5,"#4c6a8f"],[8,"#5d8fa8"],[10,"#79b38a"],[12,"#c7c95a"],[14,"#e8a44a"],[16,"#e06a3a"]] };
+LAYERS.energy = { lo: 0, hi: 60, stops: [[0,"#33507a"],[3,"#3f78a8"],[8,"#46a8a0"],[15,"#7cc46a"],[25,"#d8d04c"],[40,"#ef8a3c"],[60,"#d8384a"]] };
+function colorOf(name, v) {
+  if (!ok(v)) return "transparent";
+  const Ly = LAYERS[name], lut = lutFor(name);
+  const k = Math.max(0, Math.min(511, Math.round((v - Ly.lo) / (Ly.hi - Ly.lo) * 511))) * 4;
+  return `rgba(${lut[k]},${lut[k + 1]},${lut[k + 2]},0.62)`;
+}
+function wxIcon(v, t) {
+  const h = kst(t).getUTCHours(), day = h >= 7 && h <= 17;
+  if (ok(v.pr) && v.pr >= 0.1) {
+    if (ok(v.t) && v.t < 1) return "🌨";
+    return v.pr >= 2 ? "🌧" : (day ? "🌦" : "🌧");
   }
+  if (!ok(v.cc)) return "";
+  if (v.cc < 25) return day ? "☀️" : "🌙";
+  if (v.cc < 70) return day ? "⛅" : "☁️";
+  return "☁️";
+}
+let detailSeq = 0, detailCols = [];
+function openDetail(ll) {
+  popLL = ll;
+  document.body.classList.add("detail-open");
+  $("detail").hidden = false;
+  if (compass) { map.removeLayer(compass); compass = null; }
+  updateCompass(); buildDetail();
+  // 누른 지점이 예보표·시간 막대에 가리지 않게 지도를 옮김
+  requestAnimationFrame(() => {
+    const dh = $("detail").offsetHeight, bh = $("bottom").offsetHeight;
+    const top = 70, bottom = innerHeight - dh - bh, target = (top + bottom) / 2;
+    const p = map.latLngToContainerPoint(ll);
+    if (p.y < top + 120 || p.y > bottom - 120) map.panBy([0, p.y - target], { animate: true });
+  });
+}
+function closeDetail() {
+  popLL = null; detailSeq++;
+  document.body.classList.remove("detail-open");
+  $("detail").hidden = true;
+  if (compass) { map.removeLayer(compass); compass = null; }
+}
+async function buildDetail() {
+  if (!popLL) return;
+  const seq = ++detailSeq, { lat, lng } = popLL;
+  const model = st.model, m = st.meta.models[model];
+  const all = modelTimes(model);
+  const startIdx = Math.max(0, all.findIndex(x => x.t >= Date.now() - 3 * 3600e3));
+  const cols = all.slice(startIdx, startIdx + (st.hourly ? 96 : 64));
+  detailCols = cols;
+  const swellSrc = m.swell ? "" : " (GFS)", waveSrc = m.wave ? "" : " (GFS)";
+  $("dtitle").innerHTML = `${lat.toFixed(3)}°N ${lng.toFixed(3)}°E <span>· ${MODEL_INFO[model].name}</span>`;
+  // 머리줄: 요일
+  let days = "";
+  { const out = []; let cur = null, n = 0;
+    cols.forEach(c => { const d = kst(c.t), lab = `${["일","월","화","수","목","금","토"][d.getUTCDay()]}요일 ${d.getUTCDate()}`;
+      if (lab !== cur) { if (cur) out.push(`<th colspan="${n}" class="day">${cur}</th>`); cur = lab; n = 0; } n++; });
+    if (cur) out.push(`<th colspan="${n}" class="day">${cur}</th>`); days = out.join(""); }
+  const td = (cls, inner, bg) => `<td class="${cls}"${bg ? ` style="background:${bg}"` : ""}>${inner}</td>`;
+  const rows = {
+    time: cols.map((c, i) => `<td class="hr" data-i="${i}">${kst(c.t).getUTCHours()}</td>`).join(""),
+  };
+  const empty = cols.map(() => `<td class="ld">·</td>`).join("");
+  $("dtable").innerHTML = `<table>
+    <tr><th class="lab"></th>${days}</tr>
+    <tr class="r-time"><th class="lab">시간</th>${rows.time}</tr>
+    <tr class="r-wx"><th class="lab">날씨</th>${empty}</tr>
+    <tr class="r-t"><th class="lab">기온 <small>°C</small></th>${empty}</tr>
+    <tr class="r-w"><th class="lab">바람 <small>m/s</small><br><small>돌풍</small></th>${empty}</tr>
+    <tr class="r-wave"><th class="lab">파도${waveSrc} <small>m</small></th>${empty}</tr>
+    <tr class="r-s1"><th class="lab">너울 1${swellSrc} <small>m</small></th>${empty}</tr>
+    <tr class="r-s1p"><th class="lab">너울 주기 <small>s</small></th>${empty}</tr>
+    <tr class="r-s2"><th class="lab">너울 2 <small>m</small></th>${empty}</tr>
+    <tr class="r-e"><th class="lab">파도 에너지 <small>kW/m</small></th>${empty}</tr>
+  </table>`;
   const oc = await oceanAt(st.time, lat, lng);
-  if (oc) html += `</table><div class="sub ocean">해류 <b>${fx(oc.sp, 2)} m/s</b> ${arrow((oc.to + 180) % 360)} ${dirName(oc.to)}쪽으로 · 표층 수온 <b>${fx(oc.sst)}°</b> <span>(HYCOM)</span></div><table>`;
-  html += `</table><div class="sub">${MODEL_INFO[st.model].name} 시간별 (바람 m/s · 파도)</div><table>
-    <tr><th>시각</th><th>바람</th><th>돌풍</th><th>강수</th>${st.meta.models[st.model].wave ? "<th>파고</th><th>파향</th>" : ""}</tr>`;
-  for (const [t, v] of hrs) {
-    html += `<tr><td>${fmtTime(t.t, false)}</td><td>${v.ws === v.ws ? arrow(v.wd) + " " + fx(v.ws) : "-"}</td><td>${fx(v.gust)}</td><td>${fx(v.pr)}</td>
-      ${st.meta.models[st.model].wave ? `<td>${waveCell(v)}</td><td>${waveDirCell(v)}</td>` : ""}</tr>`;
-  }
-  html += `</table><div class="sub">풍향·파향은 '오는 방향' 이름, 화살표는 '흘러가는 쪽' · 강수 mm/h</div></div>`;
-  popup.setContent(html);
+  if (seq !== detailSeq) return;
+  $("docean").innerHTML = oc ? `해류 <b>${fx(oc.sp, 2)} m/s</b> ${arrow((oc.to + 180) % 360)} ${dirName(oc.to)}쪽으로 · 표층 수온 <b>${fx(oc.sst)}°</b> <span>HYCOM</span>` : "";
+  highlightDetail();
+  // 열을 앞에서부터 차례로 채움
+  const tbl = $("dtable").querySelector("table");
+  const cell = (rowCls, i) => tbl.querySelector(`tr.${rowCls}`).children[i + 1];
+  let next = 0;
+  const worker = async () => {
+    while (next < cols.length) {
+      const i = next++, c = cols[i];
+      const v = await pointValues(model, c.step, lat, lng);
+      let s = null;
+      if (!m.swell || !m.wave) s = await swellAt(c.t, lat, lng);
+      if (seq !== detailSeq) return;
+      const wv = m.wave ? v : (s || {});
+      const sw = m.swell ? v : (s || {});
+      const set = (r, html, bg) => { const el = cell(r, i); el.className = ""; el.innerHTML = html; el.style.background = bg || ""; };
+      set("r-wx", `<span class="wx">${wxIcon(v, c.t)}</span>`);
+      set("r-t", ok(v.t) ? `${Math.round(v.t)}°` : "-", ROWLUT.temp(v.t));
+      set("r-w", ok(v.ws) ? `${arrow(v.wd)}<b>${Math.round(v.ws)}</b><br><small>${ok(v.gust) ? Math.round(v.gust) : ""}</small>` : "-", ROWLUT.wind(v.ws));
+      set("r-wave", ok(wv.h) ? `${arrow(wv.dir)}${wv.h.toFixed(1)}` : "-", ROWLUT.wave(wv.h));
+      set("r-s1", ok(sw.s1h) ? `${arrow(sw.s1d)}${sw.s1h.toFixed(1)}` : "-", ROWLUT.wave(sw.s1h));
+      set("r-s1p", ok(sw.s1p) ? sw.s1p.toFixed(1) : "-", ROWLUT.per(sw.s1p));
+      set("r-s2", ok(sw.s2h) ? `${arrow(sw.s2d)}${sw.s2h.toFixed(1)}` : "-", ROWLUT.wave(sw.s2h));
+      const e = ok(wv.h) && ok(wv.per) ? 0.49 * wv.h * wv.h * wv.per : NaN;
+      set("r-e", ok(e) ? (e < 10 ? e.toFixed(1) : Math.round(e)) : "-", ROWLUT.energy(e));
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
 }
-
-map.on("click", e => {
-  popLL = e.latlng;
-  popup = L.popup({ maxWidth: 360, autoPanPaddingTopLeft: [10, 70], autoPanPaddingBottomRight: [10, 170] })
-    .setLatLng(e.latlng).setContent("불러오는 중…").openOn(map);
-  updatePopup();
+function highlightDetail() {
+  if (!popLL || !detailCols.length) return;
+  const i = nearestIdx(detailCols, st.time), hit = Math.abs(detailCols[i].t - st.time) < 1.6 * 3600e3;
+  $("dtable").querySelectorAll("td.now,th.now").forEach(e => e.classList.remove("now"));
+  if (!hit) return;
+  $("dtable").querySelectorAll("tr").forEach((tr, r) => {
+    if (r === 0) return;
+    const el = tr.children[i + 1]; if (el) el.classList.add("now");
+  });
+  const hr = $("dtable").querySelector(`td.hr[data-i="${i}"]`);
+  if (hr && document.body.classList.contains("detail-open")) {
+    const box = $("dtable"), left = hr.offsetLeft - box.clientWidth / 2;
+    if (hr.offsetLeft < box.scrollLeft + 90 || hr.offsetLeft > box.scrollLeft + box.clientWidth - 40) box.scrollTo({ left, behavior: "smooth" });
+  }
+}
+function updatePopup() { updateCompass(); highlightDetail(); }
+$("dclose").onclick = closeDetail;
+$("dtable").addEventListener("click", e => {
+  const tdEl = e.target.closest("td"); if (!tdEl) return;
+  const idx = [...tdEl.parentNode.children].indexOf(tdEl) - 1, c = detailCols[idx];
+  if (!c) return;
+  const times = modelTimes(dm()), j = nearestIdx(times, c.t);
+  slider.value = j; loadCurrent(); updatePopup();
 });
+
+map.on("click", e => openDetail(e.latlng));
 
 // ───────── 지도 이벤트 ─────────
 map.on("movestart zoomstart", () => { stopParticles(); });
@@ -769,6 +946,15 @@ window.addEventListener("resize", () => { resizeParticles(); map.invalidateSize(
   const g = st.meta.grid;
   L.rectangle([[g.lat0, g.lon0], [g.lat1, g.lon1]], { color: "#ffffff", weight: 1, opacity: 0.25, fill: false, interactive: false }).addTo(map);
   map.setMaxBounds([[g.lat0 - 4, g.lon0 - 6], [g.lat1 + 4, g.lon1 + 6]]);
+  st.hourly = store.get("hourly", "0") === "1";
+  const hb = $("hourly");
+  const paintHourly = () => { hb.classList.toggle("on", st.hourly); hb.textContent = st.hourly ? "1시간 ON" : "1시간"; };
+  paintHourly();
+  hb.onclick = () => {
+    st.hourly = !st.hourly; store.set("hourly", st.hourly ? "1" : "0"); paintHourly();
+    buildSlider(); loadCurrent(); buildDetail();
+    if (st.hourly && st.model === "ecmwf") msg("ECMWF 무료 자료는 3시간 간격이라 GFS·ICON에서 1시간 단위로 보여요", 3000);
+  };
   refreshChips(); buildSlider(); drawLegend(); resizeParticles();
   if (st.layer === "sst") showSST(true);
   await loadCurrent();

@@ -91,3 +91,49 @@ html, body { margin: 0; height: 100%; background: #0e1117; color: var(--fg);
 .pop .sub.ocean { color: var(--fg); margin: 6px 0 2px; }
 .pop .sub.ocean b { color: var(--accent); }
 .pop .sub.ocean span { color: var(--muted); }
+
+/* 1시간 토글 */
+.chip.hourly { flex: none; margin-left: auto; }
+
+/* 지점 예보표 */
+:root { --dh: 300px; }
+#detail { position: absolute; left: 0; right: 0; bottom: 0; height: var(--dh); z-index: 1001; background: rgba(14,17,23,0.97);
+  border-top: 1px solid rgba(255,255,255,0.12); display: flex; flex-direction: column; padding-bottom: env(safe-area-inset-bottom); }
+#detail[hidden] { display: none; }
+body.detail-open #bottom { bottom: var(--dh); }
+body.detail-open .leaflet-control-zoom { display: none; }
+.dhead { display: flex; align-items: center; gap: 12px; padding: 6px 10px 4px; font-size: 13px; }
+#dtitle { font-weight: 700; white-space: nowrap; }
+#dtitle span { color: var(--muted); font-weight: 400; }
+#docean { font-size: 12px; color: var(--muted); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#docean b { color: var(--fg); }
+#dclose { border: none; background: rgba(255,255,255,0.08); color: var(--fg); width: 28px; height: 28px; border-radius: 50%; cursor: pointer; flex: none; }
+#dtable { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; }
+#dtable table { border-collapse: separate; border-spacing: 0; font-size: 12px; }
+#dtable th.lab { position: sticky; left: 0; z-index: 2; background: #161b22; color: var(--muted); font-weight: 400; text-align: left;
+  padding: 2px 8px; min-width: 92px; white-space: nowrap; border-right: 1px solid rgba(255,255,255,0.08); }
+#dtable th.lab small { font-size: 10px; }
+#dtable th.day { text-align: left; padding: 3px 6px; font-weight: 700; border-left: 1px dashed rgba(255,255,255,0.18); white-space: nowrap; }
+#dtable td { min-width: 38px; text-align: center; padding: 3px 2px; white-space: nowrap; line-height: 1.15; cursor: pointer;
+  border-bottom: 1px solid rgba(0,0,0,0.25); }
+#dtable td.hr { color: var(--muted); }
+#dtable td.ld { color: #444b55; }
+#dtable td b { font-weight: 700; }
+#dtable td small { color: rgba(255,255,255,0.7); font-size: 10px; }
+#dtable td .arrow { font-size: 11px; margin-right: 1px; color: #fff; }
+#dtable .wx { font-size: 16px; }
+#dtable td.now { box-shadow: inset 2px 0 0 var(--accent), inset -2px 0 0 var(--accent); }
+#dtable tr.r-time td.now { color: #06131c; background: var(--accent); font-weight: 700; }
+#dtable tr.r-w td { height: 34px; }
+
+/* 지점 나침반 */
+.compass-icon { background: none; border: none; pointer-events: none; }
+.compass { overflow: visible; filter: drop-shadow(0 1px 2px rgba(0,0,0,0.6)); }
+.compass .tv { font: 700 11px sans-serif; fill: #10151b; text-anchor: middle; dominant-baseline: central; }
+.compass .tn { font: 700 10px sans-serif; fill: #ffffff; text-anchor: middle; dominant-baseline: central; }
+
+@media (max-width: 799px) {
+  :root { --dh: 280px; }
+  #docean { display: none; }
+}
+.arrow { display: inline-block; }

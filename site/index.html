@@ -25,6 +25,7 @@
   <div id="legend"><canvas id="legendbar" width="300" height="10"></canvas><div id="legendticks"></div></div>
   <div class="row">
     <div id="layers" class="chips"></div>
+    <button id="hourly" class="chip hourly">1시간</button>
   </div>
   <div class="row time">
     <button id="play" aria-label="재생">▶</button>
@@ -35,6 +36,15 @@
     </div>
   </div>
 </footer>
+
+<section id="detail" hidden>
+  <div class="dhead">
+    <div id="dtitle"></div>
+    <div id="docean"></div>
+    <button id="dclose" aria-label="닫기">✕</button>
+  </div>
+  <div id="dtable"></div>
+</section>
 
 <div id="msg" hidden></div>
 
