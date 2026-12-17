@@ -11,7 +11,8 @@ PNG 인코딩 (RGBA, A=255 유효 / A=0 결측)
   met  : R=기온(-40~45 °C),  G=강수강도 sqrt 스케일(0~50 mm/h)
   met  : ... B=전운량(0~100 %)
   wave : R=유의파고(0~15 m), G=파향(0~360°, 오는 방향), B=주기(0~25 s)
-  swell, swell2 (GFS-Wave만): R=너울 높이(0~15 m), G=너울 방향(오는 방향), B=너울 주기(0~25 s)
+  swell, swell2, swell3, wwave(풍랑) (GFS-Wave만): R=높이(0~15 m), G=방향(오는 방향), B=주기(0~25 s)
+  atm  : R=해면기압(960~1050 hPa), G=이슬점(-45~35 °C), B=CAPE sqrt 스케일(0~4000 J/kg)
 
 사용법:
   python fetch/fetch.py                # 전체 모델
@@ -70,11 +71,12 @@ for _k, _v in MODEL_STEPS.items():
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "site", "data")
 
-DATA_VER = 2                                # 저장 형식이 바뀌면 올려서 전부 다시 받게 함
+DATA_VER = 3                                # 저장 형식이 바뀌면 올려서 전부 다시 받게 함
 
 RANGES = {
     "uv": (-40.0, 40.0), "gust": (0.0, 50.0), "t": (-40.0, 45.0),
     "cur": (-2.5, 2.5), "sst": (-2.0, 34.0),
+    "msl": (960.0, 1050.0), "td": (-45.0, 35.0), "cape_max": 4000.0,
     "pr_max": 50.0, "swh": (0.0, 15.0), "dir": (0.0, 360.0), "per": (0.0, 25.0),
 }
 
@@ -236,7 +238,15 @@ def write_step(outdir, step, f):
     save_png(os.path.join(outdir, f"met_{step:03d}.png"),
              q8(f["t"], *RANGES["t"]), q8(pr, 0, 1),
              q8(cc, 0, 100), np.isfinite(f["t"]))
-    for key in ("swell", "swell2"):
+    if f.get("msl") is not None:
+        msl = f["msl"]
+        td = f.get("td") if f.get("td") is not None else np.full((NY, NX), np.nan, np.float32)
+        cape = f.get("cape") if f.get("cape") is not None else np.zeros((NY, NX), np.float32)
+        cs = np.sqrt(np.clip(np.nan_to_num(cape), 0, RANGES["cape_max"]) / RANGES["cape_max"])
+        save_png(os.path.join(outdir, f"atm_{step:03d}.png"),
+                 q8(msl, *RANGES["msl"]), q8(np.nan_to_num(td, nan=-45.0), *RANGES["td"]), q8(cs, 0, 1),
+                 np.isfinite(msl))
+    for key in ("swell", "swell2", "swell3", "wwave"):
         if key in f:
             h, d, p = f[key]
             ok = np.isfinite(h) & np.isfinite(d) & (h > 0.02)
@@ -280,7 +290,7 @@ ECMWF_ROOTS = [
     "https://data.ecmwf.int/forecasts",
     "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com",
 ]
-EC_OPER = ["10u", "10v", "10fg", "2t", "tp", "tcc"]
+EC_OPER = ["10u", "10v", "10fg", "2t", "tp", "tcc", "msl", "2d", "mucape"]
 EC_WAVE = ["swh", "mwd", "mwp"]
 
 
@@ -356,7 +366,10 @@ def do_ecmwf():
             prev_tp, prev_step = tp, step
         f = dict(u=o["10u"], v=o["10v"], gust=o.get("10fg"),
                  t=o["2t"] - 273.15, pr=pr,
-                 cc=(o["tcc"] * 100.0) if "tcc" in o else None)
+                 cc=(o["tcc"] * 100.0) if "tcc" in o else None,
+                 msl=(o["msl"] / 100.0) if "msl" in o else None,
+                 td=(o["2d"] - 273.15) if "2d" in o else None,
+                 cape=o.get("mucape"))
         if w:
             f.update(swh=w["swh"], dir=w["mwd"], per=w["mwp"])
         write_step(outdir, step, f)
@@ -375,8 +388,9 @@ def gfs_atm_url(t, step):
     return (f"{NOMADS}/cgi-bin/filter_gfs_0p25.pl?dir=%2Fgfs.{d}%2F{hh}%2Fatmos"
             f"&file=gfs.t{hh}z.pgrb2.0p25.f{step:03d}"
             "&var_UGRD=on&var_VGRD=on&var_GUST=on&var_TMP=on&var_PRATE=on&var_TCDC=on"
+            "&var_PRMSL=on&var_DPT=on&var_CAPE=on"
             "&lev_10_m_above_ground=on&lev_2_m_above_ground=on&lev_surface=on"
-            "&lev_entire_atmosphere=on" + BOX)
+            "&lev_entire_atmosphere=on&lev_mean_sea_level=on" + BOX)
 
 
 def gfs_wave_url(t, step):
@@ -384,8 +398,8 @@ def gfs_wave_url(t, step):
     return (f"{NOMADS}/cgi-bin/filter_gfswave.pl?dir=%2Fgfs.{d}%2F{hh}%2Fwave%2Fgridded"
             f"&file=gfswave.t{hh}z.global.0p25.f{step:03d}.grib2"
             "&var_HTSGW=on&var_PERPW=on&var_DIRPW=on"
-            "&var_SWELL=on&var_SWDIR=on&var_SWPER=on"
-            "&lev_surface=on&lev_1_in_sequence=on&lev_2_in_sequence=on" + BOX)
+            "&var_SWELL=on&var_SWDIR=on&var_SWPER=on&var_WVHGT=on&var_WVDIR=on&var_WVPER=on"
+            "&lev_surface=on&lev_1_in_sequence=on&lev_2_in_sequence=on&lev_3_in_sequence=on" + BOX)
 
 
 def gfs_find_run():
@@ -411,13 +425,31 @@ def do_gfs():
     outdir = prepare("gfs", rid)
     log("GFS 실행", rid)
     done = []
-    for step in MODEL_STEPS["gfs"]:
+
+    def one(step):
         atm = get(gfs_atm_url(t, step))
-        time.sleep(0.4)                    # NOMADS 요청 제한 배려
+        time.sleep(0.6)                    # NOMADS 요청 제한(분당 120회) 배려: 2개 동시 × 0.6초 쉬기
         wav = get(gfs_wave_url(t, step))
-        time.sleep(0.4)
+        time.sleep(0.6)
         if atm is None:
-            continue
+            return step, None
+        return step, parse_gfs(atm, wav)
+
+    with cf.ThreadPoolExecutor(2) as ex:
+        for step, f in ex.map(one, MODEL_STEPS["gfs"]):
+            if f is None:
+                continue
+            write_step(outdir, step, f)
+            done.append(step)
+    done.sort()
+    log("GFS 완료", len(done), "개 시간")
+    res = finish("gfs", rid, done, wave=True)
+    if res:
+        res["swell"] = True
+    return res
+
+
+def parse_gfs(atm, wav):
         f = {}
         for k, v in grib_messages(atm):
             sn, lv, st = k["shortName"], k["typeOfLevel"], k["stepType"]
@@ -433,8 +465,14 @@ def do_gfs():
                 f["pr"] = np.clip(regrid_ll(k, v) * 3600.0, 0, None)
             elif sn == "tcc" and st == "instant":
                 f["cc"] = regrid_ll(k, v)
+            elif sn == "prmsl":
+                f["msl"] = regrid_ll(k, v) / 100.0
+            elif sn == "2d":
+                f["td"] = regrid_ll(k, v) - 273.15
+            elif sn == "cape" and lv == "surface":
+                f["cape"] = regrid_ll(k, v)
         if "u" not in f or "t" not in f:
-            continue
+            return None
         f.setdefault("pr", np.zeros((NY, NX), np.float32))
         if wav:
             sw = {}
@@ -443,6 +481,9 @@ def do_gfs():
                 if sn in ("shts", "swdir", "mpts"):
                     n = int(k.get("level") or 1)
                     sw[(sn, n)] = angle_regrid(k, v) if sn == "swdir" else regrid_ll(k, v)
+                    continue
+                if sn in ("shww", "wvdir", "mpww"):
+                    sw[(sn, 0)] = angle_regrid(k, v) if sn == "wvdir" else regrid_ll(k, v)
                     continue
                 if sn == "swh":
                     f["swh"] = regrid_ll(k, v)
@@ -453,16 +494,12 @@ def do_gfs():
             if not all(x in f for x in ("swh", "per", "dir")):
                 for x in ("swh", "per", "dir"):
                     f.pop(x, None)
-            for n, key in ((1, "swell"), (2, "swell2")):
+            for n, key in ((1, "swell"), (2, "swell2"), (3, "swell3")):
                 if all((x, n) in sw for x in ("shts", "swdir", "mpts")):
                     f[key] = (sw[("shts", n)], sw[("swdir", n)], sw[("mpts", n)])
-        write_step(outdir, step, f)
-        done.append(step)
-    log("GFS 완료", len(done), "개 시간")
-    res = finish("gfs", rid, done, wave=True)
-    if res:
-        res["swell"] = True
-    return res
+            if all((x, 0) in sw for x in ("shww", "wvdir", "mpww")):
+                f["wwave"] = (sw[("shww", 0)], sw[("wvdir", 0)], sw[("mpww", 0)])
+        return f
 
 
 # ───────────────────────── ICON ─────────────────────────
@@ -508,7 +545,7 @@ def do_icon():
         return None
     grid = IconGrid(clat.astype(np.float64), clon.astype(np.float64))
     outdir = prepare("icon", rid)
-    params = ["U_10M", "V_10M", "VMAX_10M", "T_2M", "TOT_PREC", "CLCT"]
+    params = ["U_10M", "V_10M", "VMAX_10M", "T_2M", "TOT_PREC", "CLCT", "PMSL", "TD_2M", "CAPE_ML"]
 
     def one(step):
         res = {}
@@ -534,7 +571,10 @@ def do_icon():
         if tp is not None:
             prev, prev_step = tp, step
         f = dict(u=r["U_10M"], v=r["V_10M"], gust=r["VMAX_10M"],
-                 t=r["T_2M"] - 273.15, pr=pr, cc=r.get("CLCT"))
+                 t=r["T_2M"] - 273.15, pr=pr, cc=r.get("CLCT"),
+                 msl=(r["PMSL"] / 100.0) if r.get("PMSL") is not None else None,
+                 td=(r["TD_2M"] - 273.15) if r.get("TD_2M") is not None else None,
+                 cape=r.get("CAPE_ML"))
         write_step(outdir, step, f)
         done.append(step)
     log("ICON 완료", len(done), "개 시간")
@@ -659,7 +699,7 @@ def finish(model, rid, steps, wave):
             shutil.rmtree(os.path.join(mdir, old), ignore_errors=True)
     t = dt.datetime.strptime(rid, "%Y%m%d%HZ")
     return {"run": rid, "runTime": t.strftime("%Y-%m-%dT%H:00:00Z"),
-            "steps": steps, "wave": wave, "cloud": model != "hycom", "ver": DATA_VER,
+            "steps": steps, "wave": wave, "cloud": model != "hycom", "atm": model != "hycom", "ver": DATA_VER,
             "updated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
 
 
