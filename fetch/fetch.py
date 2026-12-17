@@ -618,9 +618,13 @@ def do_hycom():
     outdir = prepare("hycom", rid)
     steps = MODEL_STEPS["hycom"]
     done = []
-    # 하루치씩 나눠 받기 (서버 부담·실패 대비)
+    # 하루치씩 나눠 받기 (서버 부담·실패 대비). HYCOM 서버가 느릴 때가 있어 전체 10분까지만 시도
     chunk = 24
+    deadline = time.time() + 600
     for c0 in range(steps[0], steps[-1] + 1, chunk):
+        if time.time() > deadline:
+            log("HYCOM: 시간 초과로 중단")
+            break
         ts = t0 + dt.timedelta(hours=c0)
         want = [s for s in steps if c0 <= s < c0 + chunk]
         if not want:
@@ -631,7 +635,7 @@ def do_hycom():
                f"&time_end={(ts + dt.timedelta(hours=chunk - 3)).strftime('%Y-%m-%dT%H:00:00Z')}"
                f"&timeStride=3&accept=netcdf4")
         try:
-            blob = get(url, timeout=300)
+            blob = get(url, timeout=120, tries=2)
         except Exception as e:
             log("HYCOM 구간 실패:", ts, e)
             continue
@@ -662,6 +666,10 @@ def do_hycom():
         time.sleep(1)
     done.sort()
     log("HYCOM 완료", len(done), "개 시간")
+    if len(done) < 8 and OLD_META.get("hycom"):      # 거의 못 받았으면 예전 자료 유지
+        log("HYCOM: 받은 자료가 적어 예전 자료 유지")
+        shutil.rmtree(outdir, ignore_errors=True)
+        return OLD_META.get("hycom")
     res = finish("hycom", rid, done, wave=False)
     if res:
         res["kind"] = "ocean"
