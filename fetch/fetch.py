@@ -12,6 +12,7 @@ PNG 인코딩 (RGBA, A=255 유효 / A=0 결측)
   met  : ... B=전운량(0~100 %)
   wave : R=유의파고(0~15 m), G=파향(0~360°, 오는 방향), B=주기(0~25 s)
   swell, swell2, swell3, wwave(풍랑) (GFS-Wave만): R=높이(0~15 m), G=방향(오는 방향), B=주기(0~25 s)
+  acc  : R=실행 시작부터 누적 강수 sqrt 스케일(0~600 mm)
   atm  : R=해면기압(960~1050 hPa), G=이슬점(-45~35 °C), B=CAPE sqrt 스케일(0~4000 J/kg)
 
 사용법:
@@ -71,12 +72,12 @@ for _k, _v in MODEL_STEPS.items():
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "site", "data")
 
-DATA_VER = 3                                # 저장 형식이 바뀌면 올려서 전부 다시 받게 함
+DATA_VER = 4                                # 저장 형식이 바뀌면 올려서 전부 다시 받게 함
 
 RANGES = {
     "uv": (-40.0, 40.0), "gust": (0.0, 50.0), "t": (-40.0, 45.0),
     "cur": (-2.5, 2.5), "sst": (-2.0, 34.0),
-    "msl": (960.0, 1050.0), "td": (-45.0, 35.0), "cape_max": 4000.0,
+    "msl": (960.0, 1050.0), "td": (-45.0, 35.0), "cape_max": 4000.0, "acc_max": 600.0,
     "pr_max": 50.0, "swh": (0.0, 15.0), "dir": (0.0, 360.0), "per": (0.0, 25.0),
 }
 
@@ -223,8 +224,18 @@ def save_png(path, r, g, b, valid):
     Image.fromarray(img, "RGBA").save(path, compress_level=6)
 
 
+ACC = {}   # 실행 폴더별 누적 강수 상태 (시간 순서대로 호출된다고 가정)
+
+
 def write_step(outdir, step, f):
     """f: dict(u,v,gust,t,pr,[swh,dir,per])"""
+    stt = ACC.setdefault(outdir, {"prev": None, "acc": np.zeros((NY, NX), np.float32)})
+    if stt["prev"] is not None and step > stt["prev"]:
+        stt["acc"] = stt["acc"] + np.nan_to_num(f["pr"]) * (step - stt["prev"])
+    stt["prev"] = step
+    accs = np.sqrt(np.clip(stt["acc"], 0, RANGES["acc_max"]) / RANGES["acc_max"])
+    z = np.zeros((NY, NX), np.uint8)
+    save_png(os.path.join(outdir, f"acc_{step:03d}.png"), q8(accs, 0, 1), z, z, np.isfinite(f["t"]))
     ok = np.isfinite(f["u"]) & np.isfinite(f["v"])
     gust = f.get("gust")
     if gust is None or not np.isfinite(gust).any():
@@ -699,7 +710,8 @@ def finish(model, rid, steps, wave):
             shutil.rmtree(os.path.join(mdir, old), ignore_errors=True)
     t = dt.datetime.strptime(rid, "%Y%m%d%HZ")
     return {"run": rid, "runTime": t.strftime("%Y-%m-%dT%H:00:00Z"),
-            "steps": steps, "wave": wave, "cloud": model != "hycom", "atm": model != "hycom", "ver": DATA_VER,
+            "steps": steps, "wave": wave, "cloud": model != "hycom", "atm": model != "hycom",
+            "acc": model != "hycom", "ver": DATA_VER,
             "updated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
 
 
