@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1117">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>바람지도</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="map"></div>
+<canvas id="particles"></canvas>
+
+<header id="top">
+  <div class="brand">바람지도</div>
+  <div id="models" class="chips"></div>
+</header>
+
+<div id="runinfo"></div>
+
+<footer id="bottom">
+  <div id="legend"><canvas id="legendbar" width="300" height="10"></canvas><div id="legendticks"></div></div>
+  <div class="row">
+    <div id="layers" class="chips"></div>
+  </div>
+  <div class="row time">
+    <button id="play" aria-label="재생">▶</button>
+    <div class="slider-wrap">
+      <div id="timelabel">-</div>
+      <input id="slider" type="range" min="0" max="0" value="0">
+      <div id="daymarks"></div>
+    </div>
+  </div>
+</footer>
+
+<div id="msg" hidden></div>
+
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

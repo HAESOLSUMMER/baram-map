@@ -1,0 +1,67 @@
+# 바람지도
+
+한반도·동해 영역의 바람(움직이는 입자), 돌풍, 파고·너울, 기온, 강수를 보여 주는 개인용 기상 지도입니다.
+ECMWF·GFS·ICON 모델을 무료 공개 데이터에서 직접 받아 오고, GitHub가 3시간마다 자동으로 새 데이터로 갱신해 줍니다.
+
+- 영역: 북위 31~45°, 동경 121~137° (0.1° 격자)
+- 예보 기간: 0~120시간, 3시간 간격
+- 모델
+  - **ECMWF IFS 0.1°**: 바람, 돌풍, 기온, 강수, 파도(유의파고·파향·주기)
+  - **GFS 0.25° + GFS-Wave**: 바람, 돌풍, 기온, 강수, 파도
+  - **ICON 전 지구(약 13km)**: 바람, 돌풍, 기온, 강수 (파도 없음)
+  - **KMA(KIM)**: 인증키가 있어야 해서 아직 연결 안 됨 (아래 'KMA 연결' 참고)
+- 지도를 누르면 그 지점의 모델별 값과 시간별 예보가 나옵니다.
+
+## 설치 (처음 한 번)
+
+1. **GitHub 가입** → 오른쪽 위 `+` → **New repository**
+   - 이름: 예) `baram-map`
+   - **Public** 선택 (무료로 Pages와 자동 실행을 쓰려면 공개 저장소여야 합니다)
+2. 저장소 화면에서 **Add file → Upload files** → 압축 푼 폴더 안의 **모든 파일과 폴더**(`.github` 폴더 포함)를 끌어다 놓고 **Commit changes**
+   - `.github` 폴더가 안 보이면 탐색기에서 '숨김 항목 표시'를 켜 주세요.
+3. 저장소 **Settings → Pages → Build and deployment → Source**를 **GitHub Actions**로 바꾸기
+4. **Actions** 탭 → (처음이면 녹색 버튼으로 워크플로 허용) → 왼쪽 **예보 업데이트** → **Run workflow**
+5. 10~20분 뒤 완료되면 주소가 생깁니다:
+   `https://<내 GitHub 아이디>.github.io/baram-map/`
+   휴대폰에서 열고 **홈 화면에 추가**하면 앱처럼 쓸 수 있어요.
+
+이후에는 3시간마다 알아서 최신 예보로 바뀝니다. 같은 실행(run)은 다시 받지 않습니다.
+
+## 내 PC에서 미리 보기
+
+```
+pip install -r requirements.txt
+python fetch/fetch.py              # 전체 (수 분, 약 1.5GB 다운로드)
+MAX_STEPS=5 python fetch/fetch.py  # 테스트용: 앞쪽 5개 시간만
+python -m http.server -d site 8000
+```
+브라우저에서 http://localhost:8000 을 엽니다.
+(Windows PowerShell에서는 `$env:MAX_STEPS=5; python fetch/fetch.py`)
+
+## KMA(기상청 KIM) 연결
+
+UM 모델은 2026년 3월 31일에 생산이 끝나서, 지금 기상청 수치모델은 KIM입니다.
+기상청 API허브는 인증키가 있어야 받을 수 있어서 아직 빠져 있어요.
+
+1. https://apihub.kma.go.kr 가입 → 수치모델 API 활용신청 → 인증키 발급
+2. 내 PC에서 `pip install requests eccodes` 후 `python kma_probe.py 내인증키`
+3. 생긴 `kma_probe_out/report.txt` 내용을 Claude에게 보내기 (인증키는 자동으로 가려집니다)
+4. 저장소 **Settings → Secrets and variables → Actions → New repository secret**
+   이름 `KMA_AUTH_KEY`, 값에 인증키 저장
+
+## 파일 구성
+
+| 파일 | 하는 일 |
+|---|---|
+| `fetch/fetch.py` | 예보 다운로드 → 영역 자르기 → PNG로 저장 + `meta.json` 작성 |
+| `site/index.html`, `app.js`, `style.css` | 지도 화면 (Leaflet + 캔버스 입자 애니메이션) |
+| `site/coast.json` | 해안선·국경선 (Natural Earth) |
+| `.github/workflows/update.yml` | 3시간마다 실행 + GitHub Pages 배포 |
+| `kma_probe.py` | 기상청 KIM 자료 형식 확인용 |
+
+## 참고
+
+- 데이터 출처: ECMWF Open Data (CC BY 4.0), NOAA/NCEP (GFS, GFS-Wave), DWD Open Data (ICON). 배경지도 © Esri.
+- 강수는 직전 3시간 평균 강수강도(mm/h)입니다.
+- 파향은 '파도가 오는 방향'입니다. 화면의 파도 입자는 파도가 진행하는 쪽으로 움직입니다.
+- 공개 저장소는 60일 동안 아무 변경이 없으면 GitHub가 자동 실행을 멈추는데, 워크플로가 50일마다 빈 커밋을 남겨 이를 막습니다.

@@ -1,0 +1,580 @@
+#!/usr/bin/env python3
+"""
+바람지도 데이터 수집기
+- ECMWF(IFS 0.1°), GFS 0.25° + GFS-Wave, DWD ICON(전 지구) 예보를 받아
+  한반도·동해 영역만 잘라 0.1° 격자로 맞춘 뒤 PNG로 인코딩한다.
+- 결과: site/data/<model>/<run>/{wind,met,wave}_<step>.png + site/data/meta.json
+
+PNG 인코딩 (RGBA, A=255 유효 / A=0 결측)
+  wind : R=u, G=v  (-40~40 m/s),  B=돌풍(0~50 m/s)
+  met  : R=기온(-40~45 °C),  G=강수강도 sqrt 스케일(0~50 mm/h)
+  wave : R=유의파고(0~15 m), G=파향(0~360°, 오는 방향), B=주기(0~25 s)
+
+사용법:
+  python fetch/fetch.py                # 전체 모델
+  python fetch/fetch.py --models gfs   # 일부 모델만
+  MAX_STEPS=5 python fetch/fetch.py    # 테스트용(앞쪽 5개 시간만)
+"""
+import argparse
+import concurrent.futures as cf
+import datetime as dt
+import io
+import json
+import math
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+import eccodes
+import numpy as np
+import requests
+from PIL import Image
+from scipy.ndimage import map_coordinates
+
+# ───────────────────────── 설정 ─────────────────────────
+LAT0, LAT1 = 31.0, 45.0      # 남→북
+LON0, LON1 = 121.0, 137.0    # 서→동
+RES = 0.1
+NY = int(round((LAT1 - LAT0) / RES)) + 1
+NX = int(round((LON1 - LON0) / RES)) + 1
+TLAT = LAT1 - np.arange(NY) * RES          # 이미지 위쪽이 북쪽
+TLON = LON0 + np.arange(NX) * RES
+GLAT, GLON = np.meshgrid(TLAT, TLON, indexing="ij")
+
+STEPS = list(range(0, 121, 3))             # 0~120시간, 3시간 간격
+MAX_STEPS = int(os.environ.get("MAX_STEPS", "0")) or None
+if MAX_STEPS:
+    STEPS = STEPS[:MAX_STEPS]
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA = os.path.join(ROOT, "site", "data")
+KEEP_RUNS = 1                               # 모델별로 보관할 실행 수
+
+RANGES = {
+    "uv": (-40.0, 40.0), "gust": (0.0, 50.0), "t": (-40.0, 45.0),
+    "pr_max": 50.0, "swh": (0.0, 15.0), "dir": (0.0, 360.0), "per": (0.0, 25.0),
+}
+
+S = requests.Session()
+S.headers["User-Agent"] = "baram-map/1.0 (personal weather map)"
+
+
+def log(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+def get(url, headers=None, tries=4, timeout=120):
+    last = None
+    for i in range(tries):
+        try:
+            r = S.get(url, headers=headers or {}, timeout=timeout)
+            if r.status_code == 404:
+                return None
+            r.raise_for_status()
+            return r.content
+        except Exception as e:  # noqa
+            last = e
+            time.sleep(2 + 3 * i)
+    raise RuntimeError(f"다운로드 실패: {url} ({last})")
+
+
+def exists(url):
+    try:
+        r = S.head(url, timeout=30, allow_redirects=True)
+        return r.status_code == 200
+    except Exception:
+        return False
+
+
+# ───────────────────────── GRIB 처리 ─────────────────────────
+def grib_messages(blob):
+    """GRIB 바이트에서 메시지를 (keys dict, values ndarray) 로 순회"""
+    with tempfile.NamedTemporaryFile(suffix=".grib2", delete=False) as f:
+        f.write(blob)
+        path = f.name
+    try:
+        with open(path, "rb") as f:
+            while True:
+                g = eccodes.codes_grib_new_from_file(f)
+                if g is None:
+                    break
+                try:
+                    k = {}
+                    for key in ("shortName", "gridType", "typeOfLevel", "stepType", "stepRange"):
+                        try:
+                            k[key] = eccodes.codes_get(g, key)
+                        except Exception:
+                            k[key] = None
+                    if k["gridType"] == "regular_ll":
+                        for key in ("Ni", "Nj", "latitudeOfFirstGridPointInDegrees",
+                                    "longitudeOfFirstGridPointInDegrees",
+                                    "iDirectionIncrementInDegrees", "jDirectionIncrementInDegrees",
+                                    "jScansPositively"):
+                            k[key] = eccodes.codes_get(g, key)
+                    vals = eccodes.codes_get_values(g).astype(np.float32)
+                    try:
+                        if eccodes.codes_get(g, "bitmapPresent"):
+                            mv = eccodes.codes_get(g, "missingValue")
+                            vals[vals == mv] = np.nan
+                    except Exception:
+                        pass
+                    yield k, vals
+                finally:
+                    eccodes.codes_release(g)
+    finally:
+        os.unlink(path)
+
+
+def _interp(arr, yi, xi):
+    """NaN을 고려한 쌍선형 보간"""
+    valid = np.isfinite(arr)
+    if valid.all():
+        return map_coordinates(arr, [yi, xi], order=1, mode="nearest").astype(np.float32)
+    a = np.where(valid, arr, 0.0)
+    num = map_coordinates(a, [yi, xi], order=1, mode="nearest")
+    den = map_coordinates(valid.astype(np.float32), [yi, xi], order=1, mode="nearest")
+    out = np.where(den > 0.5, num / np.maximum(den, 1e-6), np.nan)
+    return out.astype(np.float32)
+
+
+def regrid_ll(k, vals):
+    """regular_ll 필드를 목표 격자(0.1°)로 보간"""
+    ni, nj = k["Ni"], k["Nj"]
+    arr = vals.reshape(nj, ni)
+    lat_first = k["latitudeOfFirstGridPointInDegrees"]
+    lon_first = k["longitudeOfFirstGridPointInDegrees"]
+    dx = k["iDirectionIncrementInDegrees"]
+    dy = k["jDirectionIncrementInDegrees"]
+    if k["jScansPositively"]:
+        yi = (GLAT - lat_first) / dy
+    else:
+        yi = (lat_first - GLAT) / dy
+    lon_span = ni * dx
+    xi = (GLON - lon_first) % 360.0
+    if lon_span < 359.0:          # 부분 영역이면 그대로
+        xi = (GLON - lon_first) / dx
+    else:
+        xi = xi / dx
+    return _interp(arr, yi, xi)
+
+
+class IconGrid:
+    """ICON 비정형(삼각형) 격자 → 목표 격자 보간용 가중치"""
+
+    def __init__(self, clat, clon):
+        from scipy.spatial import Delaunay
+        clon = ((clon + 180.0) % 360.0) - 180.0
+        pad = 1.0
+        sel = np.where((clat > LAT0 - pad) & (clat < LAT1 + pad) &
+                       (clon > LON0 - pad) & (clon < LON1 + pad))[0]
+        self.sel = sel
+        pts = np.column_stack([clon[sel], clat[sel]])
+        tri = Delaunay(pts)
+        q = np.column_stack([GLON.ravel(), GLAT.ravel()])
+        simp = tri.find_simplex(q)
+        T = tri.transform[simp, :2]
+        r = q - tri.transform[simp, 2]
+        b = np.einsum("ijk,ik->ij", T, r)
+        self.w = np.column_stack([b, 1 - b.sum(axis=1)]).astype(np.float32)
+        self.idx = tri.simplices[simp]
+        self.bad = simp < 0
+
+    def apply(self, vals):
+        v = vals[self.sel][self.idx]
+        out = (v * self.w).sum(axis=1)
+        out[self.bad] = np.nan
+        return out.reshape(NY, NX).astype(np.float32)
+
+
+# ───────────────────────── PNG 인코딩 ─────────────────────────
+def q8(x, lo, hi):
+    y = (np.clip(x, lo, hi) - lo) / (hi - lo) * 255.0
+    return np.nan_to_num(np.round(y), nan=0).astype(np.uint8)
+
+
+def save_png(path, r, g, b, valid):
+    a = np.where(valid, 255, 0).astype(np.uint8)
+    img = np.dstack([r, g, b, a])
+    Image.fromarray(img, "RGBA").save(path, compress_level=6)
+
+
+def write_step(outdir, step, f):
+    """f: dict(u,v,gust,t,pr,[swh,dir,per])"""
+    ok = np.isfinite(f["u"]) & np.isfinite(f["v"])
+    gust = f.get("gust")
+    if gust is None or not np.isfinite(gust).any():
+        gust = np.hypot(f["u"], f["v"]) * 1.4
+    save_png(os.path.join(outdir, f"wind_{step:03d}.png"),
+             q8(f["u"], *RANGES["uv"]), q8(f["v"], *RANGES["uv"]),
+             q8(gust, *RANGES["gust"]), ok)
+    pr = np.sqrt(np.clip(np.nan_to_num(f["pr"]), 0, RANGES["pr_max"]) / RANGES["pr_max"])
+    save_png(os.path.join(outdir, f"met_{step:03d}.png"),
+             q8(f["t"], *RANGES["t"]), q8(pr, 0, 1),
+             np.zeros((NY, NX), np.uint8), np.isfinite(f["t"]))
+    if "swh" in f:
+        wv = np.isfinite(f["swh"]) & (f["swh"] >= 0)
+        save_png(os.path.join(outdir, f"wave_{step:03d}.png"),
+                 q8(f["swh"], *RANGES["swh"]), q8(f["dir"] % 360.0, *RANGES["dir"]),
+                 q8(f["per"], *RANGES["per"]), wv)
+
+
+def angle_regrid(k, deg):
+    """방향(각도)은 sin/cos로 나눠 보간"""
+    rad = np.deg2rad(deg)
+    s = regrid_ll(k, np.sin(rad))
+    c = regrid_ll(k, np.cos(rad))
+    return (np.rad2deg(np.arctan2(s, c)) + 360.0) % 360.0
+
+
+# ───────────────────────── 실행시각 유틸 ─────────────────────────
+def candidate_runs(every=6, back=6, only=None):
+    now = dt.datetime.now(dt.timezone.utc).replace(minute=0, second=0, microsecond=0)
+    h = now.hour - now.hour % every
+    t = now.replace(hour=h)
+    out = []
+    while len(out) < back:
+        if only is None or t.hour in only:
+            out.append(t)
+        t -= dt.timedelta(hours=every)
+    return out
+
+
+def run_id(t):
+    return t.strftime("%Y%m%d%HZ")
+
+
+# ───────────────────────── ECMWF ─────────────────────────
+ECMWF_ROOTS = [
+    "https://data.ecmwf.int/forecasts",
+    "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com",
+]
+EC_OPER = ["10u", "10v", "10fg", "2t", "tp"]
+EC_WAVE = ["swh", "mwd", "mwp"]
+
+
+def ec_url(root, t, stream, step, ext):
+    d, hh = t.strftime("%Y%m%d"), t.strftime("%H")
+    base = f"{root}/{d}/{hh}z/ifs/0p1/{stream}/{d}{hh}0000-{step}h-{stream}-fc-sfc"
+    return base + ext
+
+
+def ec_find_run():
+    last = STEPS[-1]
+    for t in candidate_runs(6, 8, only=(0, 12)):
+        for root in ECMWF_ROOTS:
+            if exists(ec_url(root, t, "oper", last, ".index")) and \
+               exists(ec_url(root, t, "wave", last, ".index")):
+                return t, root
+    return None, None
+
+
+def ec_fetch_fields(root, t, stream, step, params):
+    idx = get(ec_url(root, t, stream, step, ".index"))
+    if idx is None:
+        return None
+    rows = [json.loads(l) for l in idx.decode().splitlines() if l.strip()]
+    rows = [r for r in rows if r["param"] in params]
+    blob = b""
+    for r in sorted(rows, key=lambda r: r["_offset"]):
+        a, n = r["_offset"], r["_length"]
+        part = get(ec_url(root, t, stream, step, ".grib2"),
+                   headers={"Range": f"bytes={a}-{a + n - 1}"})
+        blob += part
+    out = {}
+    for k, v in grib_messages(blob):
+        if k["shortName"] in ("mwd",):
+            out[k["shortName"]] = angle_regrid(k, v)
+        else:
+            out[k["shortName"]] = regrid_ll(k, v)
+    return out
+
+
+def do_ecmwf():
+    t, root = ec_find_run()
+    if t is None:
+        log("ECMWF: 완료된 실행을 찾지 못함")
+        return None
+    rid = run_id(t)
+    if already_have("ecmwf", rid):
+        log("ECMWF: 이미 최신", rid)
+        return keep_meta("ecmwf")
+    outdir = prepare("ecmwf", rid)
+    log("ECMWF 실행", rid, root)
+
+    def one(step):
+        o = ec_fetch_fields(root, t, "oper", step, EC_OPER)
+        w = ec_fetch_fields(root, t, "wave", step, EC_WAVE)
+        return step, o, w
+
+    prev_tp = None
+    done = []
+    with cf.ThreadPoolExecutor(4) as ex:
+        results = dict((s, (o, w)) for s, o, w in ex.map(one, STEPS))
+    for step in STEPS:
+        o, w = results[step]
+        if o is None:
+            continue
+        tp = o.get("tp")
+        if prev_tp is None or step == 0:
+            pr = np.zeros((NY, NX), np.float32)
+        else:
+            pr = np.clip((tp - prev_tp) * 1000.0 / 3.0, 0, None)
+        prev_tp = tp
+        f = dict(u=o["10u"], v=o["10v"], gust=o.get("10fg"),
+                 t=o["2t"] - 273.15, pr=pr)
+        if w:
+            f.update(swh=w["swh"], dir=w["mwd"], per=w["mwp"])
+        write_step(outdir, step, f)
+        done.append(step)
+    log("ECMWF 완료", len(done), "개 시간")
+    return finish("ecmwf", rid, done, wave=True)
+
+
+# ───────────────────────── GFS ─────────────────────────
+NOMADS = "https://nomads.ncep.noaa.gov"
+BOX = "&subregion=&toplat=46&bottomlat=30&leftlon=120&rightlon=138"
+
+
+def gfs_atm_url(t, step):
+    d, hh = t.strftime("%Y%m%d"), t.strftime("%H")
+    return (f"{NOMADS}/cgi-bin/filter_gfs_0p25.pl?dir=%2Fgfs.{d}%2F{hh}%2Fatmos"
+            f"&file=gfs.t{hh}z.pgrb2.0p25.f{step:03d}"
+            "&var_UGRD=on&var_VGRD=on&var_GUST=on&var_TMP=on&var_PRATE=on"
+            "&lev_10_m_above_ground=on&lev_2_m_above_ground=on&lev_surface=on" + BOX)
+
+
+def gfs_wave_url(t, step):
+    d, hh = t.strftime("%Y%m%d"), t.strftime("%H")
+    return (f"{NOMADS}/cgi-bin/filter_gfswave.pl?dir=%2Fgfs.{d}%2F{hh}%2Fwave%2Fgridded"
+            f"&file=gfswave.t{hh}z.global.0p25.f{step:03d}.grib2"
+            "&var_HTSGW=on&var_PERPW=on&var_DIRPW=on&lev_surface=on" + BOX)
+
+
+def gfs_find_run():
+    last = STEPS[-1]
+    for t in candidate_runs(6, 6):
+        d, hh = t.strftime("%Y%m%d"), t.strftime("%H")
+        a = f"{NOMADS}/pub/data/nccf/com/gfs/prod/gfs.{d}/{hh}/atmos/gfs.t{hh}z.pgrb2.0p25.f{last:03d}.idx"
+        w = f"{NOMADS}/pub/data/nccf/com/gfs/prod/gfs.{d}/{hh}/wave/gridded/gfswave.t{hh}z.global.0p25.f{last:03d}.grib2.idx"
+        if exists(a) and exists(w):
+            return t
+    return None
+
+
+def do_gfs():
+    t = gfs_find_run()
+    if t is None:
+        log("GFS: 완료된 실행을 찾지 못함")
+        return None
+    rid = run_id(t)
+    if already_have("gfs", rid):
+        log("GFS: 이미 최신", rid)
+        return keep_meta("gfs")
+    outdir = prepare("gfs", rid)
+    log("GFS 실행", rid)
+    done = []
+    for step in STEPS:
+        atm = get(gfs_atm_url(t, step))
+        time.sleep(0.7)                    # NOMADS 요청 제한 배려
+        wav = get(gfs_wave_url(t, step))
+        time.sleep(0.7)
+        if atm is None:
+            continue
+        f = {}
+        for k, v in grib_messages(atm):
+            sn, lv, st = k["shortName"], k["typeOfLevel"], k["stepType"]
+            if sn == "10u":
+                f["u"] = regrid_ll(k, v)
+            elif sn == "10v":
+                f["v"] = regrid_ll(k, v)
+            elif sn == "2t":
+                f["t"] = regrid_ll(k, v) - 273.15
+            elif sn == "gust":
+                f["gust"] = regrid_ll(k, v)
+            elif sn == "prate" and st == "instant":
+                f["pr"] = np.clip(regrid_ll(k, v) * 3600.0, 0, None)
+        if "u" not in f or "t" not in f:
+            continue
+        f.setdefault("pr", np.zeros((NY, NX), np.float32))
+        if wav:
+            for k, v in grib_messages(wav):
+                sn = k["shortName"]
+                if sn == "swh":
+                    f["swh"] = regrid_ll(k, v)
+                elif sn == "perpw":
+                    f["per"] = regrid_ll(k, v)
+                elif sn == "dirpw":
+                    f["dir"] = angle_regrid(k, v)
+            if not all(x in f for x in ("swh", "per", "dir")):
+                for x in ("swh", "per", "dir"):
+                    f.pop(x, None)
+        write_step(outdir, step, f)
+        done.append(step)
+    log("GFS 완료", len(done), "개 시간")
+    return finish("gfs", rid, done, wave=True)
+
+
+# ───────────────────────── ICON ─────────────────────────
+DWD = "https://opendata.dwd.de/weather/nwp/v1/m/icon/p"
+
+
+def icon_url(param, t, step):
+    r = t.strftime("%Y-%m-%dT%H") + "%3A00"
+    return f"{DWD}/{param}/r/{r}/s/PT{step:03d}H00M.grib2"
+
+
+def icon_find_run():
+    last = STEPS[-1]
+    for t in candidate_runs(6, 6):
+        if exists(icon_url("TOT_PREC", t, last)) and exists(icon_url("U_10M", t, last)):
+            return t
+    return None
+
+
+def icon_single(param, t, step):
+    b = get(icon_url(param, t, step))
+    if b is None:
+        return None
+    for _, v in grib_messages(b):
+        return v
+    return None
+
+
+def do_icon():
+    t = icon_find_run()
+    if t is None:
+        log("ICON: 완료된 실행을 찾지 못함")
+        return None
+    rid = run_id(t)
+    if already_have("icon", rid):
+        log("ICON: 이미 최신", rid)
+        return keep_meta("icon")
+    log("ICON 실행", rid, "- 격자 정보 받는 중")
+    clat = icon_single("CLAT", t, 0)
+    clon = icon_single("CLON", t, 0)
+    if clat is None or clon is None:
+        log("ICON: CLAT/CLON 없음")
+        return None
+    grid = IconGrid(clat.astype(np.float64), clon.astype(np.float64))
+    outdir = prepare("icon", rid)
+    params = ["U_10M", "V_10M", "VMAX_10M", "T_2M", "TOT_PREC"]
+
+    def one(step):
+        res = {}
+        for p in params:
+            v = icon_single(p, t, step)
+            res[p] = None if v is None else grid.apply(v)
+        return step, res
+
+    done = []
+    prev = None
+    with cf.ThreadPoolExecutor(4) as ex:
+        results = dict(ex.map(one, STEPS))
+    for step in STEPS:
+        r = results[step]
+        if r["U_10M"] is None or r["T_2M"] is None:
+            continue
+        tp = r["TOT_PREC"]
+        if prev is None or step == 0 or tp is None:
+            pr = np.zeros((NY, NX), np.float32)
+        else:
+            pr = np.clip((tp - prev) / 3.0, 0, None)
+        if tp is not None:
+            prev = tp
+        f = dict(u=r["U_10M"], v=r["V_10M"], gust=r["VMAX_10M"],
+                 t=r["T_2M"] - 273.15, pr=pr)
+        write_step(outdir, step, f)
+        done.append(step)
+    log("ICON 완료", len(done), "개 시간")
+    return finish("icon", rid, done, wave=False)
+
+
+# ───────────────────────── 메타 관리 ─────────────────────────
+OLD_META = {}
+
+
+def load_old_meta():
+    global OLD_META
+    p = os.path.join(DATA, "meta.json")
+    if os.path.exists(p):
+        try:
+            OLD_META = json.load(open(p, encoding="utf-8")).get("models", {})
+        except Exception:
+            OLD_META = {}
+
+
+def already_have(model, rid):
+    m = OLD_META.get(model)
+    return bool(m and m.get("run") == rid and
+                os.path.isdir(os.path.join(DATA, model, rid)) and
+                len(m.get("steps", [])) >= len(STEPS) * 0.9)
+
+
+def keep_meta(model):
+    return OLD_META.get(model)
+
+
+def prepare(model, rid):
+    d = os.path.join(DATA, model, rid)
+    if os.path.isdir(d):
+        shutil.rmtree(d)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def finish(model, rid, steps, wave):
+    if not steps:
+        return OLD_META.get(model)
+    mdir = os.path.join(DATA, model)
+    runs = sorted(x for x in os.listdir(mdir) if os.path.isdir(os.path.join(mdir, x)))
+    for old in runs[:-KEEP_RUNS]:
+        shutil.rmtree(os.path.join(mdir, old), ignore_errors=True)
+    t = dt.datetime.strptime(rid, "%Y%m%d%HZ")
+    return {"run": rid, "runTime": t.strftime("%Y-%m-%dT%H:00:00Z"),
+            "steps": steps, "wave": wave,
+            "updated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+# ───────────────────────── main ─────────────────────────
+MODELS = {"ecmwf": do_ecmwf, "gfs": do_gfs, "icon": do_icon}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--models", default="ecmwf,gfs,icon")
+    args = ap.parse_args()
+    os.makedirs(DATA, exist_ok=True)
+    load_old_meta()
+    models = dict(OLD_META)
+    for name in [m.strip() for m in args.models.split(",") if m.strip()]:
+        try:
+            res = MODELS[name]()
+            if res:
+                models[name] = res
+        except Exception as e:
+            log(f"{name} 실패:", e)
+            if OLD_META.get(name):
+                models[name] = OLD_META[name]
+    # 존재하지 않는 폴더를 가리키는 메타는 제거
+    for name in list(models):
+        m = models[name]
+        if not m or not os.path.isdir(os.path.join(DATA, name, m["run"])):
+            models.pop(name, None)
+    meta = {
+        "grid": {"lat0": LAT0, "lat1": LAT1, "lon0": LON0, "lon1": LON1,
+                 "nx": NX, "ny": NY, "res": RES},
+        "ranges": RANGES,
+        "models": models,
+        "generated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    with open(os.path.join(DATA, "meta.json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=1)
+    log("meta.json 저장:", ", ".join(f"{k}={v['run']}" for k, v in models.items()))
+    if not models:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
