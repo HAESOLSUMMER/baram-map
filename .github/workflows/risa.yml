@@ -11,8 +11,8 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: risa
+  cancel-in-progress: true
 
 jobs:
   build:
