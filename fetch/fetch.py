@@ -3,7 +3,7 @@
 바람지도 데이터 수집기
 - ECMWF(IFS 0.1°), GFS 0.25° + GFS-Wave, DWD ICON(전 지구) 예보를 받아
   한반도·동해 영역만 잘라 0.1° 격자로 맞춘 뒤 PNG로 인코딩한다.
-- 예보 기간: ECMWF 15일, GFS 16일, ICON 7.5일
+- 예보 기간: ECMWF 15일, GFS 16일, ICON 7.5일, HYCOM(해류·수온) 약 7일
 - 결과: site/data/<model>/<run>/{wind,met,wave}_<step>.png + site/data/meta.json
 
 PNG 인코딩 (RGBA, A=255 유효 / A=0 결측)
@@ -53,6 +53,7 @@ MODEL_STEPS = {
     "ecmwf": list(range(0, 145, 3)) + list(range(150, 361, 6)),
     "gfs": list(range(0, 241, 3)) + list(range(246, 385, 6)),
     "icon": list(range(0, 181, 3)),
+    "hycom": list(range(0, 181, 3)),   # 해류·수온 (HYCOM, 약 7일까지 있음)
 }
 # 테스트용: MAX_STEPS=5 → 앞 5개만, STEPS_OVERRIDE=0,3,144,150 → 지정한 시간만
 _MAX = int(os.environ.get("MAX_STEPS", "0")) or None
@@ -69,6 +70,7 @@ DATA = os.path.join(ROOT, "site", "data")
 
 RANGES = {
     "uv": (-40.0, 40.0), "gust": (0.0, 50.0), "t": (-40.0, 45.0),
+    "cur": (-2.5, 2.5), "sst": (-2.0, 34.0),
     "pr_max": 50.0, "swh": (0.0, 15.0), "dir": (0.0, 360.0), "per": (0.0, 25.0),
 }
 
@@ -509,6 +511,82 @@ def do_icon():
     return finish("icon", rid, done, wave=False)
 
 
+# ───────────────────────── HYCOM 해류·수온 ─────────────────────────
+#   미 해군 HYCOM ESPC-D-V02 (1/12°) 표층 해류(ssu, ssv)와 표층 수온(sst)
+#   ocean PNG: R=동서 해류, G=남북 해류 (-2.5~2.5 m/s), B=수온(-2~34 °C), A=바다(255)/육지(0)
+HYCOM = ("https://ncss.hycom.org/thredds/ncss/grid/FMRC_ESPC-D-V02_ice/"
+         "FMRC_ESPC-D-V02_ice_best.ncd")
+
+
+def regrid_axes(arr, lats, lons):
+    """오름차순 위경도 축을 가진 격자를 목표 격자로 보간 (NaN 고려)"""
+    yi = (GLAT - lats[0]) / (lats[1] - lats[0])
+    xi = (GLON - lons[0]) / (lons[1] - lons[0])
+    return _interp(arr.astype(np.float32), yi, xi)
+
+
+def do_hycom():
+    import netCDF4
+    now = dt.datetime.now(dt.timezone.utc).replace(minute=0, second=0, microsecond=0)
+    t0 = now.replace(hour=now.hour - now.hour % 12) - dt.timedelta(hours=12)
+    rid = run_id(t0)
+    if already_have("hycom", rid):
+        log("HYCOM: 이미 최신", rid)
+        return keep_meta("hycom")
+    log("HYCOM 해류·수온", rid)
+    outdir = prepare("hycom", rid)
+    steps = MODEL_STEPS["hycom"]
+    done = []
+    # 하루치씩 나눠 받기 (서버 부담·실패 대비)
+    chunk = 24
+    for c0 in range(steps[0], steps[-1] + 1, chunk):
+        ts = t0 + dt.timedelta(hours=c0)
+        want = [s for s in steps if c0 <= s < c0 + chunk]
+        if not want:
+            continue
+        url = (f"{HYCOM}?var=ssu&var=ssv&var=sst&north={LAT1 + 0.2}&south={LAT0 - 0.2}"
+               f"&west={LON0 - 0.2}&east={LON1 + 0.2}&horizStride=1"
+               f"&time_start={ts.strftime('%Y-%m-%dT%H:00:00Z')}"
+               f"&time_end={(ts + dt.timedelta(hours=chunk - 3)).strftime('%Y-%m-%dT%H:00:00Z')}"
+               f"&timeStride=3&accept=netcdf4")
+        try:
+            blob = get(url, timeout=300)
+        except Exception as e:
+            log("HYCOM 구간 실패:", ts, e)
+            continue
+        if not blob or blob[:4] != b"\x89HDF":
+            log("HYCOM 자료 없음:", ts)
+            break                     # 예보 끝
+        ds = netCDF4.Dataset("mem.nc", memory=blob)
+        lats = np.array(ds["lat"][:], dtype=np.float64)
+        lons = np.array(ds["lon"][:], dtype=np.float64)
+        times = netCDF4.num2date(ds["time"][:], ds["time"].units,
+                                 only_use_cftime_datetimes=False, only_use_python_datetimes=True)
+        for i, tt in enumerate(times):
+            tt = tt.replace(tzinfo=dt.timezone.utc)
+            step = int(round((tt - t0).total_seconds() / 3600))
+            if step not in want or step in done:
+                continue
+            u = np.ma.filled(ds["ssu"][i].astype(np.float32), np.nan)
+            v = np.ma.filled(ds["ssv"][i].astype(np.float32), np.nan)
+            t = np.ma.filled(ds["sst"][i].astype(np.float32), np.nan)
+            land = ~(np.isfinite(u) & np.isfinite(v))
+            u[land] = np.nan; v[land] = np.nan; t[land] = np.nan
+            U, V, T = regrid_axes(u, lats, lons), regrid_axes(v, lats, lons), regrid_axes(t, lats, lons)
+            ok = np.isfinite(U) & np.isfinite(V)
+            save_png(os.path.join(outdir, f"ocean_{step:03d}.png"),
+                     q8(U, *RANGES["cur"]), q8(V, *RANGES["cur"]), q8(T, *RANGES["sst"]), ok)
+            done.append(step)
+        ds.close()
+        time.sleep(1)
+    done.sort()
+    log("HYCOM 완료", len(done), "개 시간")
+    res = finish("hycom", rid, done, wave=False)
+    if res:
+        res["kind"] = "ocean"
+    return res
+
+
 # ───────────────────────── 메타 관리 ─────────────────────────
 OLD_META = {}
 
@@ -556,12 +634,12 @@ def finish(model, rid, steps, wave):
 
 
 # ───────────────────────── main ─────────────────────────
-MODELS = {"ecmwf": do_ecmwf, "gfs": do_gfs, "icon": do_icon}
+MODELS = {"ecmwf": do_ecmwf, "gfs": do_gfs, "icon": do_icon, "hycom": do_hycom}
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--models", default="ecmwf,gfs,icon")
+    ap.add_argument("--models", default="ecmwf,gfs,icon,hycom")
     args = ap.parse_args()
     os.makedirs(DATA, exist_ok=True)
     load_old_meta()
