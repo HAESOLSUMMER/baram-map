@@ -28,10 +28,10 @@ const LAYERS = {
     stops: [[0,"rgba(40,50,70,0)"],[0.1,"rgba(120,170,230,0.55)"],[0.5,"#4f86d9"],[1,"#2e5fc2"],[2,"#2fae6b"],[4,"#e0d23d"],[7,"#f08c2f"],[12,"#de3b3b"],[20,"#b22ba8"]],
     ticks: [0.1,1,2,5,10,20] },
 };
-LAYERS.current = { name: "해류", unit: "m/s", src: "ocean", lo: 0, hi: 1.5, flow: "ocean", ocean: true, arrows: "ocean",
+LAYERS.current = { name: "해류", unit: "m/s", src: "ocean", lo: 0, hi: 1.5, flow: "ocean", ocean: true,
   stops: [[0,"#1b2a5c"],[0.1,"#21508f"],[0.2,"#2479b5"],[0.35,"#2aa3b9"],[0.5,"#3cbf8f"],[0.7,"#a6d052"],[0.9,"#f1d54b"],[1.1,"#f49a3d"],[1.3,"#e0503a"],[1.5,"#b0204a"]],
   ticks: [0,0.25,0.5,0.75,1,1.5] };
-LAYERS.tide = { name: "조류", unit: "m/s", src: "tide", lo: 0, hi: 1.5, flow: "ocean", ocean: true, arrows: "ocean", tideLayer: true,
+LAYERS.tide = { name: "조류", unit: "m/s", src: "tide", lo: 0, hi: 1.5, flow: "ocean", ocean: true, tideLayer: true,
   stops: LAYERS.current.stops, ticks: [0,0.25,0.5,0.75,1,1.5] };
 LAYERS.sst = { name: "수온", unit: "°C", lo: 0, hi: 30, obs: true, src: "ocean",
   stops: [[0,"#3b2a86"],[4,"#2f4fc0"],[8,"#2f8fd8"],[12,"#2fb5b0"],[15,"#4fbf6a"],[18,"#b5d23e"],[21,"#f1d54b"],[24,"#f4a13d"],[27,"#e0503a"],[30,"#9e1b32"]],
