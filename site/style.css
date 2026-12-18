@@ -42,7 +42,11 @@ html, body { margin: 0; height: 100%; background: #0e1117; color: var(--fg);
 #play { flex: none; width: 40px; height: 40px; border-radius: 50%; border: none; background: var(--accent); color: #06131c; font-size: 16px; cursor: pointer; }
 .slider-wrap { flex: 1; position: relative; }
 #timelabel { font-size: 14px; font-weight: 700; margin-bottom: 2px; }
-#slider { width: 100%; accent-color: var(--accent); margin: 0; height: 22px; }
+#slider { width: 100%; margin: 0; height: 22px; -webkit-appearance: none; appearance: none; background: transparent; cursor: pointer; --p: 0%; }
+#slider::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--accent) var(--p), rgba(255,255,255,.22) var(--p)); }
+#slider::-moz-range-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--accent) var(--p), rgba(255,255,255,.22) var(--p)); }
+#slider::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: var(--accent); border: 2px solid #fff; box-sizing: border-box; }
+#slider::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; background: var(--accent); border: 2px solid #fff; box-sizing: border-box; }
 #daymarks { position: relative; height: 14px; font-size: 10px; color: var(--muted); }
 #daymarks span { position: absolute; transform: translateX(-2px); white-space: nowrap; }
 #daymarks span::before { content: ""; position: absolute; left: 0; top: -6px; height: 5px; border-left: 1px solid var(--muted); }

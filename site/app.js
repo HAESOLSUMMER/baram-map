@@ -802,38 +802,57 @@ function showTiles(i) {
 }
 function clearTiles() { if (tileLayer) { map.removeLayer(tileLayer); tileLayer = null; } tileKind = null; }
 
+// 재생 막대 위치(칸 번호 기준)와 같은 자리에 눈금을 찍기 위한 변환. 손잡이 지름 16px만큼 양 끝을 비움
+const THUMB = 16;
+function sliderPos(times, t) {
+  const n = times.length - 1; if (n <= 0) return 0;
+  if (t <= times[0].t) return 0;
+  if (t >= times[n].t) return 1;
+  let i = 0; while (i < n && times[i + 1].t <= t) i++;
+  const f = i + (t - times[i].t) / (times[i + 1].t - times[i].t);
+  return f / n;
+}
+const posCSS = f => `calc(${THUMB / 2}px + ${f} * (100% - ${THUMB}px))`;
+function paintSlider() {
+  const mx = +slider.max || 1;
+  slider.style.setProperty("--p", posCSS(+slider.value / mx));
+}
 function buildSlider() {
   if (LAYERS[st.layer].tiles) {
     slider.max = Math.max(0, tileFrames.length - 1); slider.value = slider.max;
-    $("daymarks").innerHTML = ""; return;
+    $("daymarks").innerHTML = ""; paintSlider(); return;
   }
   const times = modelTimes(dm());
   slider.max = times.length - 1;
   const idx = nearestIdx(times, st.time ?? Date.now());
   slider.value = idx; st.time = times[idx].t;
+  paintSlider();
   const marks = $("daymarks"); marks.innerHTML = "";
   const t0 = times[0].t, t1 = times[times.length - 1].t;
   if (Date.now() > t0 && Date.now() < t1) {
     const nm = document.createElement("i"); nm.className = "nowmark"; nm.title = "지금";
-    nm.style.left = ((Date.now() - t0) / (t1 - t0) * 100) + "%"; marks.appendChild(nm);
+    nm.style.left = posCSS(sliderPos(times, Date.now())); marks.appendChild(nm);
   }
   const days = (t1 - t0) / 86400e3;
   const every = days > 8 && innerWidth < 600 ? 2 : 1;   // 기간이 길고 화면이 좁으면 하루씩 건너뛰어 표시
+  // 한국시간 자정마다 눈금
+  const k0 = kst(t0);
+  let mid = Date.UTC(k0.getUTCFullYear(), k0.getUTCMonth(), k0.getUTCDate()) - 9 * 3600e3;
+  if (mid < t0) mid += 86400e3;
   let nDay = 0;
-  for (const x of times) {
-    const d = kst(x.t);
-    if (d.getUTCHours() < 6 && (x === times[0] || kst(times[times.indexOf(x) - 1].t).getUTCDate() !== d.getUTCDate())) {
-      if (nDay++ % every) continue;
-      const s = document.createElement("span");
-      s.style.left = ((x.t - t0) / (t1 - t0) * 100) + "%";
-      s.textContent = every > 1 ? `${d.getUTCDate()}일` : `${d.getUTCDate()}일(${DAYS[d.getUTCDay()]})`;
-      marks.appendChild(s);
-    }
+  for (; mid <= t1; mid += 86400e3) {
+    if (nDay++ % every) continue;
+    const d = kst(mid);
+    const s = document.createElement("span");
+    s.style.left = posCSS(sliderPos(times, mid));
+    s.textContent = every > 1 ? `${d.getUTCDate()}일` : `${d.getUTCDate()}일(${DAYS[d.getUTCDay()]})`;
+    marks.appendChild(s);
   }
 }
 
 let loadSeq = 0;
 async function loadCurrent() {
+  paintSlider();
   if (LAYERS[st.layer].tiles) { showTiles(+slider.value); return; }
   const seq = ++loadSeq;
   const model = dm();
